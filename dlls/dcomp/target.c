@@ -71,6 +71,7 @@ static ULONG STDMETHODCALLTYPE target_Release(IDCompositionTarget *iface)
 
         dcomp_lock();
         list_remove(&target->entry);
+        compositor_remove_target(target);
         dcomp_unlock();
         IDCompositionDevice_Release(target->device);
         if (target->root)
@@ -172,6 +173,7 @@ HRESULT create_target(struct composition_device *device, HWND hwnd, BOOL topmost
     target->topmost = topmost;
     target->device = &device->IDCompositionDevice_iface;
     *new_target = &target->IDCompositionTarget_iface;
+    compositor_add_target(target);
 
     prop = target->topmost ? wine_window_topmost_composed : wine_window_non_topmost_composed;
     SetPropW(target->hwnd, prop, (HANDLE)1);
@@ -207,5 +209,6 @@ HRESULT create_target_from_shared_visual_handle(struct composition_device *devic
     target->device = &device->IDCompositionDevice_iface;
     target->shared_visual_handle = handle;
     *new_target = &target->IDCompositionTarget_iface;
+    compositor_add_target(target);
     return S_OK;
 }

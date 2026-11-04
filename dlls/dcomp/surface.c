@@ -245,6 +245,7 @@ static HRESULT STDMETHODCALLTYPE surface_EndDraw(IDCompositionSurfaceUnknown *if
     ID3D11Resource_Release(src_resource);
     ID3D11Device_Release(d3d11_device);
 
+    InterlockedIncrement(&surface->serial);
     SetRectEmpty(&surface->draw_rect);
     return S_OK;
 }
