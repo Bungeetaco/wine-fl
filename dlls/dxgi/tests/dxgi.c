@@ -5964,6 +5964,64 @@ static void test_maximum_frame_latency(void)
     ok(!refcount, "Device has %lu references left.\n", refcount);
 }
 
+static void test_output_wait_for_vblank(void)
+{
+    LARGE_INTEGER frequency, start, end;
+    DXGI_OUTPUT_DESC output_desc;
+    IDXGIFactory *factory;
+    IDXGIAdapter *adapter;
+    IDXGIOutput *output;
+    double elapsed_ms;
+    DEVMODEW mode;
+    unsigned int i;
+    HRESULT hr;
+
+    hr = CreateDXGIFactory(&IID_IDXGIFactory, (void **)&factory);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+
+    if (IDXGIFactory_EnumAdapters(factory, 0, &adapter) == DXGI_ERROR_NOT_FOUND)
+    {
+        skip("Adapter not found.\n");
+        IDXGIFactory_Release(factory);
+        return;
+    }
+    if (IDXGIAdapter_EnumOutputs(adapter, 0, &output) == DXGI_ERROR_NOT_FOUND)
+    {
+        skip("Output not found.\n");
+        IDXGIAdapter_Release(adapter);
+        IDXGIFactory_Release(factory);
+        return;
+    }
+
+    hr = IDXGIOutput_GetDesc(output, &output_desc);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    memset(&mode, 0, sizeof(mode));
+    mode.dmSize = sizeof(mode);
+    if (!EnumDisplaySettingsW(output_desc.DeviceName, ENUM_CURRENT_SETTINGS, &mode))
+        mode.dmDisplayFrequency = 0;
+
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&start);
+    for (i = 0; i < 4; ++i)
+    {
+        hr = IDXGIOutput_WaitForVBlank(output);
+        ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    }
+    QueryPerformanceCounter(&end);
+    elapsed_ms = (end.QuadPart - start.QuadPart) * 1000.0 / frequency.QuadPart;
+
+    /* Four waits span at least three full refresh periods; allow generous
+     * slack for scheduling, and an upper bound to catch a hang. */
+    ok(elapsed_ms < 1000.0, "WaitForVBlank took %.2f ms.\n", elapsed_ms);
+    if (mode.dmDisplayFrequency > 1)
+        ok(elapsed_ms >= 3 * 1000.0 / mode.dmDisplayFrequency * 0.5,
+                "Four waits at %lu Hz took only %.2f ms.\n", mode.dmDisplayFrequency, elapsed_ms);
+
+    IDXGIOutput_Release(output);
+    IDXGIAdapter_Release(adapter);
+    IDXGIFactory_Release(factory);
+}
+
 static void test_output_desc(void)
 {
     IDXGIAdapter *adapter, *adapter2;
@@ -9114,6 +9172,7 @@ START_TEST(dxgi)
     queue_test(test_private_data);
     queue_test(test_maximum_frame_latency);
     queue_test(test_output_desc);
+    queue_test(test_output_wait_for_vblank);
     queue_test(test_object_wrapping);
     queue_test(test_factory_check_feature_support);
     queue_test(test_video_memory_budget_notification);
