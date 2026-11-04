@@ -349,6 +349,7 @@ extern HWND get_shell_window(void);
 extern HWND get_progman_window(void);
 extern HWND get_taskman_window(void);
 extern HWND get_client_surface_window( struct client_surface *surface );
+extern void present_client_surfaces( HWND hwnd, const RECT *rect );
 extern void client_surface_update( struct client_surface *surface );
 extern BOOL client_surface_set_color_space( struct client_surface *surface, VkColorSpaceKHR color_space );
 extern BOOL client_surface_get_size( struct client_surface *surface, SIZE *virtual_size, SIZE *monitor_size );
