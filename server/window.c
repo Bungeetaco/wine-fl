@@ -1392,25 +1392,44 @@ error:
 }
 
 
-/* clip all children with a custom pixel format out of the visible region */
+/* clip all children with a custom pixel format out of the visible region.
+ *
+ * If process is set, children owned by another process are clipped out too:
+ * that process cannot use the surface of the top-level window and draws
+ * straight into the window instead, so flushing the surface (the pixels the
+ * owner never painted there, padded out to the bounding rectangle of what it
+ * did paint) would overwrite their content until they draw again. */
 static struct region *clip_pixel_format_children( struct window *parent, struct region *parent_clip,
-                                                  struct region *region, int offset_x, int offset_y )
+                                                  struct region *region, int offset_x, int offset_y,
+                                                  struct process *process )
 {
     struct window *ptr;
     struct region *clip = create_empty_region();
+    int foreign;
 
     if (!clip) return NULL;
 
     LIST_FOR_EACH_ENTRY_REV( ptr, &parent->children, struct window, entry )
     {
         if (!is_visible( ptr ) || is_transparent( ptr )) continue;
-        /* add the visible rect */
+        foreign = process && ptr->thread && ptr->thread->process != process;
+
+        /* add the visible rect, or remove it for windows of another process */
         set_region_rect( clip, &ptr->visible_rect );
         if (ptr->win_region && !intersect_window_region( clip, ptr )) break;
         offset_region( clip, offset_x, offset_y );
         if (!intersect_region( clip, clip, parent_clip )) break;
-        if (!union_region( region, region, clip )) break;
-        if (!(ptr->paint_flags & (PAINT_HAS_PIXEL_FORMAT | PAINT_PIXEL_FORMAT_CHILD))) continue;
+        if (foreign)
+        {
+            if (!subtract_region( region, region, clip )) break;
+        }
+        else if (!union_region( region, region, clip )) break;
+
+        /* look for descendants with a custom pixel format, and, when clipping
+         * out other processes, for windows of the owner inside foreign ones */
+        if (!(ptr->paint_flags & (PAINT_HAS_PIXEL_FORMAT | PAINT_PIXEL_FORMAT_CHILD))
+            && (!process || list_empty( &ptr->children )))
+            continue;
 
         /* subtract the client rect if it uses a custom pixel format */
         set_region_rect( clip, &ptr->client_rect );
@@ -1421,7 +1440,7 @@ static struct region *clip_pixel_format_children( struct window *parent, struct 
             break;
 
         if (!clip_pixel_format_children( ptr, clip, region, offset_x + ptr->client_rect.left,
-                                         offset_y + ptr->client_rect.top ))
+                                         offset_y + ptr->client_rect.top, process ))
             break;
     }
     free_region( clip );
@@ -1432,6 +1451,7 @@ static struct region *clip_pixel_format_children( struct window *parent, struct 
 /* compute the visible surface region of a window, in parent coordinates */
 static struct region *get_surface_region( struct window *win )
 {
+    struct process *process = NULL;
     struct region *region, *clip;
     int offset_x, offset_y;
 
@@ -1453,10 +1473,11 @@ static struct region *get_surface_region( struct window *win )
     {
         offset_x = win->client_rect.left;
         offset_y = win->client_rect.top;
+        if (win->thread) process = win->thread->process;
     }
     else offset_x = offset_y = 0;
 
-    if (!clip_pixel_format_children( win, clip, region, offset_x, offset_y )) goto error;
+    if (!clip_pixel_format_children( win, clip, region, offset_x, offset_y, process )) goto error;
 
     free_region( clip );
     return region;

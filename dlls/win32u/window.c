@@ -2442,10 +2442,17 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
 
     if (ret)
     {
-        update_surface_region( surface_win );
-        if (((swp_flags & SWP_AGG_NOPOSCHANGE) != SWP_AGG_NOPOSCHANGE) ||
-            (swp_flags & (SWP_HIDEWINDOW | SWP_SHOWWINDOW | SWP_STATECHANGED | SWP_FRAMECHANGED)))
-            invalidate_dce( win, &old_rects.window );
+        BOOL moved = ((swp_flags & SWP_AGG_NOPOSCHANGE) != SWP_AGG_NOPOSCHANGE) ||
+                     (swp_flags & (SWP_HIDEWINDOW | SWP_SHOWWINDOW | SWP_STATECHANGED | SWP_FRAMECHANGED));
+
+        /* The surface of a top-level window of another process clips out our
+         * windows, let its owner update the clip region when they change. */
+        if (surface_win && !is_current_process_window( surface_win ))
+        {
+            if (moved) NtUserPostMessage( surface_win, WM_WINE_UPDATEWINDOWSTATE, 0, 0 );
+        }
+        else update_surface_region( surface_win );
+        if (moved) invalidate_dce( win, &old_rects.window );
 
         if (win->dwStyle & WS_VISIBLE && !is_child && !win->has_icons)
         {
