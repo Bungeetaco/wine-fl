@@ -626,7 +626,10 @@ void WINAPI RtlReleaseSRWLockShared( RTL_SRWLOCK *lock )
         --new.s.owners;
     } while (InterlockedCompareExchange( u.l, new.l, old.l ) != old.l);
 
-    if (!new.s.owners)
+    /* Only exclusive waiters wait on "owners", and each one registers itself in
+     * exclusive_waiters before waiting, so with none registered there is nobody to
+     * wake. Skipping the wake keeps uncontended shared locking cheap. */
+    if (!new.s.owners && new.s.exclusive_waiters)
         RtlWakeAddressSingle( &u.s->owners );
 }
 
