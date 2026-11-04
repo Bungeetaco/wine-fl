@@ -1,0 +1,51 @@
+# Wine for FL Studio and its plugins
+
+This branch is Wine 11.19 plus the fixes needed to run FL Studio 2026 and common
+Windows plugins (JUCE 7 and 8 editors, Serum, WebView2-based apps, licence managers)
+on Linux. Each fix is one commit on top of the `wine-11.19` tag, so a single fix can be
+read, reverted or cherry-picked on its own:
+
+```sh
+git log --reverse wine-11.19..fl-studio
+git format-patch wine-11.19..fl-studio     # one .patch file per fix
+```
+
+Signed tags named `fl-studio-11.19-N` mark tested states of the branch.
+
+## The fixes
+
+| Commit subject                                                                               | What it fixes                                                                                                                                                         |
+| -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| crypt32: Preserve authenticated attribute order when verifying signatures                    | FL Studio's startup check "The validity of the program could not be verified" (Wine bug 60273). From WineHQ MR !11824 by Michael Nelson, merged upstream after 11.19. |
+| win32u: Re-present offscreen client surfaces after window updates                            | OpenGL plugin GUIs flickering. From [Audion](https://github.com/ongohamza/Audion) by ongohamza.                                                                       |
+| win32u: Do not present client surfaces while holding the user lock                           | A deadlock in the commit above when a Direct2D/Direct3D plugin window is dragged.                                                                                     |
+| gdi32: Add opt-in protection against malformed DeleteObject calls, plus Always enable it     | Effectrix crashing. First commit from Audion.                                                                                                                         |
+| dxgi: Emulate IDXGIOutput::WaitForVBlank()                                                   | Frozen or black JUCE 7 plugin editors (Wine bug 56799).                                                                                                               |
+| dcomp: Import the Wine Staging v11.19 DirectComposition series                               | JUCE 8 editors that only render through DirectComposition. Wine Staging's series by Zhiyi Zhang (CodeWeavers), without its wineserver part.                           |
+| dxgi: Implement composition swapchains, dcomp: Add a per-process compositor thread           | The rest of DirectComposition support for JUCE 8 (soothe3 and similar).                                                                                               |
+| d2d1: Dedupe triangulation vertices with the CDT comparator                                  | Serum freezing FL (stack overflow triangulating a zero-area shape).                                                                                                   |
+| ntdll, wined3d and d2d1 performance commits                                                  | Slow plugin preset switching (Serum spent seconds per switch in state swaps and lock wake-ups).                                                                       |
+| server, win32u: Keep a top-level surface from flushing over child windows of other processes | WebView2 windows (FL Cloud, Splice) flashing on hover.                                                                                                                |
+| dwrite: Treat missing text from the source as the end of the text                            | A crash in apps whose text source returns no text one character early (Mastering The Mix Installer Manager).                                                          |
+| wbemprox: Add MSFT_NetAdapter                                                                | wyDay TurboActivate failing with "Enable the network adapters" (error 28).                                                                                            |
+
+## Building
+
+Build out of tree and install into a private prefix, so nothing else on the system uses
+this Wine:
+
+```sh
+mkdir ../wine-fl-build && cd ../wine-fl-build
+../wine-fl/configure --prefix="$HOME/.local/opt/wine-fl" --enable-archs=x86_64,i386 --disable-tests
+make -j"$(nproc)" && make install
+```
+
+After the first install, update a single DLL by copying it from the build into
+`lib/wine/<arch>-windows/` (or `x86_64-unix/` for Unix libraries) of the install
+prefix. A full `make install` makes the next start update the Wine prefix, which
+replaces Microsoft's msvcp140.dll with Wine's builtin one; plugins protected by PACE
+then fail to load until the Visual C++ runtime is restored.
+
+## Licence
+
+Wine is licensed under the LGPL 2.1 or later (see `LICENSE`); these changes are too.
