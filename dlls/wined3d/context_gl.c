@@ -3848,16 +3848,42 @@ static bool is_resource_rtv_bound(const struct wined3d_state *state, const struc
     return false;
 }
 
+/* Context activation is done by the caller. */
+static void wined3d_context_gl_bind_constant_buffer(struct wined3d_context_gl *context_gl,
+        enum wined3d_shader_type shader_type, unsigned int idx, const struct wined3d_constant_buffer_state *cb)
+{
+    const struct wined3d_gl_info *gl_info = context_gl->gl_info;
+    struct wined3d_buffer *buffer = cb->buffer;
+    unsigned int base, count;
+    struct wined3d_bo_gl *bo_gl;
+
+    wined3d_gl_limits_get_uniform_block_range(&gl_info->limits, shader_type, &base, &count);
+    if (idx >= count)
+        return;
+    bo_gl = wined3d_bo_gl(buffer->buffer_object);
+    GL_EXTCALL(glBindBufferRange(GL_UNIFORM_BUFFER, base + idx, bo_gl->id, bo_gl->b.buffer_offset + cb->offset,
+            min(cb->size, buffer->resource.size - cb->offset)));
+    checkGLcall("bind constant buffer");
+}
+
 static void context_gl_load_shader_resources(struct wined3d_context_gl *context_gl,
         const struct wined3d_state *state, unsigned int shader_mask)
 {
     struct wined3d_shader_sampler_map_entry *entry;
     struct wined3d_shader_resource_view_gl *srv_gl;
     struct wined3d_shader_resource_view *view;
+    const struct wined3d_device *device = context_gl->c.device;
+    struct wined3d_buffer *rebound_cbs[8];
+    unsigned int rebound_cb_count = 0, k;
     struct wined3d_sampler *sampler;
     struct wined3d_shader *shader;
     struct wined3d_buffer *buffer;
     unsigned int i, j;
+
+    /* Rebinding single slots is only valid if the backend binds constant
+     * buffers as uniform buffers. */
+    if (!context_gl->gl_info->supported[ARB_UNIFORM_BUFFER_OBJECT])
+        rebound_cb_count = ARRAY_SIZE(rebound_cbs);
 
     for (i = 0; i < WINED3D_SHADER_TYPE_COUNT; ++i)
     {
@@ -3895,7 +3921,29 @@ static void context_gl_load_shader_resources(struct wined3d_context_gl *context_
             wined3d_buffer_load(buffer, &context_gl->c, state);
             wined3d_context_gl_reference_buffer(context_gl, buffer);
             if (!buffer->bo_user.valid)
-                device_invalidate_state(context_gl->c.device, STATE_CONSTANT_BUFFER(i));
+            {
+                /* The buffer got a new buffer object, typically through a
+                 * DISCARD map. Rebind just this slot instead of invalidating
+                 * the whole constant buffer state of the shader stage, which
+                 * would rebind every uniform buffer binding point. */
+                if (i != WINED3D_SHADER_TYPE_COMPUTE && rebound_cb_count < ARRAY_SIZE(rebound_cbs)
+                        && !wined3d_context_is_graphics_state_dirty(&context_gl->c, STATE_CONSTANT_BUFFER(i)))
+                {
+                    wined3d_context_gl_bind_constant_buffer(context_gl, i, j, &state->cb[i][j]);
+                    rebound_cbs[rebound_cb_count++] = buffer;
+                    /* Validating the buffer below hides the new buffer object
+                     * from the other GL contexts; make them rebind. */
+                    for (k = 0; k < device->context_count; ++k)
+                    {
+                        if (device->contexts[k] != &context_gl->c)
+                            context_invalidate_state(device->contexts[k], STATE_CONSTANT_BUFFER(i));
+                    }
+                }
+                else
+                {
+                    device_invalidate_state(context_gl->c.device, STATE_CONSTANT_BUFFER(i));
+                }
+            }
         }
 
         for (j = 0; j < shader->reg_maps.sampler_map.count; ++j)
@@ -3929,6 +3977,14 @@ static void context_gl_load_shader_resources(struct wined3d_context_gl *context_
                 wined3d_texture_load(texture_from_resource(view->resource), &context_gl->c, srgb);
             }
         }
+    }
+
+    /* Validate only after all slots have been seen, the same buffer may be
+     * bound to several slots. */
+    if (context_gl->gl_info->supported[ARB_UNIFORM_BUFFER_OBJECT])
+    {
+        for (i = 0; i < rebound_cb_count; ++i)
+            wined3d_buffer_validate_user(rebound_cbs[i]);
     }
 }
 
