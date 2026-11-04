@@ -62,30 +62,32 @@ static ULONG STDMETHODCALLTYPE visual_Release(IDCompositionVisualUnknown *iface)
 {
     struct composition_visual *visual = impl_from_IDCompositionVisualUnknown(iface);
     ULONG ref = InterlockedDecrement(&visual->ref);
-    struct composition_visual *child;
+    struct composition_visual *child, *next;
 
     TRACE("iface %p, ref %lu.\n", iface, ref);
 
     if (!ref)
     {
-        if (visual->interop)
-            ID2D1GdiInteropRenderTarget_Release(visual->interop);
-        if (visual->device_context)
-            ID2D1DeviceContext_Release(visual->device_context);
-        if (visual->content)
-            IUnknown_Release(visual->content);
-        if (visual->shared_visual_handle)
-            CloseHandle(visual->shared_visual_handle);
+        IUnknown *content;
+
+        /* Unlink under the lock: the compositor walks visual trees with it held. */
         dcomp_lock();
         if (visual->is_child)
             list_remove(&visual->entry);
-        LIST_FOR_EACH_ENTRY(child, &visual->child_visuals, struct composition_visual, entry)
+        LIST_FOR_EACH_ENTRY_SAFE(child, next, &visual->child_visuals, struct composition_visual, entry)
         {
             list_remove(&child->entry);
             child->is_child = FALSE;
             child->parent = NULL;
         }
+        content = visual->content;
+        visual->content = NULL;
         dcomp_unlock();
+
+        if (content)
+            IUnknown_Release(content);
+        if (visual->shared_visual_handle)
+            CloseHandle(visual->shared_visual_handle);
         free(visual);
     }
 
@@ -118,8 +120,12 @@ static HRESULT STDMETHODCALLTYPE visual_SetOffsetYAnimation(IDCompositionVisualU
 
 static HRESULT STDMETHODCALLTYPE visual_SetOffsetY(IDCompositionVisualUnknown *iface, float offset_y)
 {
-    FIXME("iface %p, offset_y %f stub!\n", iface, offset_y);
-    return E_NOTIMPL;
+    struct composition_visual *visual = impl_from_IDCompositionVisualUnknown(iface);
+
+    TRACE("iface %p, offset_y %f.\n", iface, offset_y);
+
+    visual->offset_y = offset_y;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE visual_SetTransformObject(IDCompositionVisualUnknown *iface,
@@ -192,130 +198,64 @@ static HRESULT STDMETHODCALLTYPE visual_SetClipObject(IDCompositionVisualUnknown
 /* C++ method: SetClip(THIS_ const D2D_RECT_F &rect).  Use pointer instead of reference */
 static HRESULT STDMETHODCALLTYPE visual_SetClip(IDCompositionVisualUnknown *iface, const D2D_RECT_F *rect)
 {
-    FIXME("iface %p, rect %p stub!\n", iface, rect);
-    return E_NOTIMPL;
+    struct composition_visual *visual = impl_from_IDCompositionVisualUnknown(iface);
+
+    TRACE("iface %p, rect {%.8e, %.8e, %.8e, %.8e}.\n", iface, rect->left, rect->top, rect->right, rect->bottom);
+
+    dcomp_lock();
+    visual->clip = *rect;
+    visual->has_clip = TRUE;
+    dcomp_unlock();
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE visual_SetContent(IDCompositionVisualUnknown *iface, IUnknown *content)
 {
     struct composition_visual *visual = impl_from_IDCompositionVisualUnknown(iface);
-    ID2D1GdiInteropRenderTarget *interop;
-    ID2D1DeviceContext *device_context;
     IDXGISwapChain1 *dxgi_swapchain;
-    IDCompositionSurface *suface;
-    IDXGIDevice *dxgi_device;
-    ID2D1Device *d2d_device;
+    IDCompositionSurface *surface;
     const GUID *iid = NULL;
-    HRESULT hr;
+    IUnknown *old_content;
 
-    FIXME("iface %p, content %p semi-stub!\n", iface, content);
-
-    dcomp_lock();
+    TRACE("iface %p, content %p.\n", iface, content);
 
     if (content)
     {
-        if (SUCCEEDED(IUnknown_QueryInterface(content, &IID_IDXGISwapChain1,
-                (void **)&dxgi_swapchain)))
+        if (SUCCEEDED(IUnknown_QueryInterface(content, &IID_IDXGISwapChain1, (void **)&dxgi_swapchain)))
         {
             iid = &IID_IDXGISwapChain1;
-
-            hr = IDXGISwapChain1_GetDevice(dxgi_swapchain, &IID_IDXGIDevice, (void **)&dxgi_device);
             IDXGISwapChain1_Release(dxgi_swapchain);
-            if (FAILED(hr))
-            {
-                ERR("Failed to get the swapchain device, hr %#lx.\n", hr);
-                dcomp_unlock();
-                return hr;
-            }
         }
-        else if (SUCCEEDED(IUnknown_QueryInterface(content, &IID_IDCompositionSurface, (void **)&suface)))
+        else if (SUCCEEDED(IUnknown_QueryInterface(content, &IID_IDCompositionSurface, (void **)&surface)))
         {
-            struct composition_surface *dcomp_surface = unsafe_impl_from_IDCompositionSurface(suface);
+            struct composition_surface *dcomp_surface = unsafe_impl_from_IDCompositionSurface(surface);
+            BOOL supported = IsEqualGUID(&dcomp_surface->physical_surface_iid, &IID_IDXGISurface);
 
-            if (IsEqualGUID(&dcomp_surface->physical_surface_iid, &IID_IDXGISurface))
-            {
-                iid = &IID_IDCompositionSurface;
-
-                hr = IDXGISurface_GetDevice((IDXGISurface *)dcomp_surface->physical_surface,
-                        &IID_IDXGIDevice, (void **)&dxgi_device);
-                IDCompositionSurface_Release(suface);
-                if (FAILED(hr))
-                {
-                    ERR("Failed to get the dxgi surface device, hr %#lx.\n", hr);
-                    dcomp_unlock();
-                    return hr;
-                }
-            }
-            else
+            IDCompositionSurface_Release(surface);
+            if (!supported)
             {
                 FIXME("Only IDCompositionSurface from IDXGISurface is currently supported.\n");
-                IDCompositionSurface_Release(suface);
-                dcomp_unlock();
                 return E_INVALIDARG;
             }
+            iid = &IID_IDCompositionSurface;
         }
         else
         {
             FIXME("Only IDXGISwapChain1 or IDCompositionSurface are currently supported.\n");
-            dcomp_unlock();
             return E_INVALIDARG;
         }
-
-        hr = D2D1CreateDevice(dxgi_device, NULL, &d2d_device);
-        IDXGIDevice_Release(dxgi_device);
-        if (FAILED(hr))
-        {
-            ERR("Failed to create a D2D device, hr %#lx.\n", hr);
-            dcomp_unlock();
-            return hr;
-        }
-
-        hr = ID2D1Device_CreateDeviceContext(d2d_device, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
-                &device_context);
-        ID2D1Device_Release(d2d_device);
-        if (FAILED(hr))
-        {
-            ERR("Failed to create a D2D device context, hr %#lx.\n", hr);
-            dcomp_unlock();
-            return hr;
-        }
-
-        if (FAILED(hr = ID2D1DeviceContext_QueryInterface(device_context,
-                &IID_ID2D1GdiInteropRenderTarget, (void **)&interop)))
-        {
-            ERR("Failed to get a ID2D1GdiInteropRenderTarget, hr %#lx.\n", hr);
-            ID2D1DeviceContext_Release(device_context);
-            dcomp_unlock();
-            return hr;
-        }
-    }
-
-    if (visual->interop)
-    {
-        ID2D1GdiInteropRenderTarget_Release(visual->interop);
-        visual->interop = NULL;
-    }
-    if (visual->device_context)
-    {
-        ID2D1DeviceContext_Release(visual->device_context);
-        visual->device_context = NULL;
-    }
-    if (visual->content)
-    {
-        IUnknown_Release(visual->content);
-        visual->content = NULL;
-    }
-
-    if (content)
-    {
         IUnknown_AddRef(content);
-        visual->content = content;
-        visual->content_iid = *iid;
-        visual->device_context = device_context;
-        visual->interop = interop;
     }
 
+    dcomp_lock();
+    old_content = visual->content;
+    visual->content = content;
+    if (content)
+        visual->content_iid = *iid;
     dcomp_unlock();
+
+    if (old_content)
+        IUnknown_Release(old_content);
     return S_OK;
 }
 

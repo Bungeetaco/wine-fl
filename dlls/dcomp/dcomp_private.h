@@ -30,9 +30,6 @@ struct composition_device
     IDCompositionDeviceUnknown IDCompositionDeviceUnknown_iface;
     IDCompositionSurfaceUnknown *drawing_surface;
     struct list targets;
-    HANDLE thread;
-    BOOL exit_thread;
-    BOOL thread_exited;
     int version;
     LONG ref;
 };
@@ -58,6 +55,7 @@ struct composition_surface
     UINT height;
     DXGI_FORMAT pixel_format;
     DXGI_ALPHA_MODE alpha_mode;
+    LONG serial; /* incremented when drawing ends */
     LONG ref;
 };
 
@@ -70,20 +68,22 @@ struct composition_target
     HWND hwnd;
     HANDLE shared_visual_handle;
     struct list entry;
+    struct list compositor_entry;
     LONG ref;
 };
 
 struct composition_visual
 {
     IDCompositionVisualUnknown IDCompositionVisualUnknown_iface;
-    ID2D1GdiInteropRenderTarget *interop;
-    ID2D1DeviceContext *device_context;
     IUnknown *content;
     GUID content_iid;
     enum DCOMPOSITION_BITMAP_INTERPOLATION_MODE interpolation_mode;
     enum DCOMPOSITION_BORDER_MODE border_mode;
     enum DCOMPOSITION_BACKFACE_VISIBILITY visibility;
     float offset_x;
+    float offset_y;
+    D2D_RECT_F clip;
+    BOOL has_clip;
     struct list child_visuals; /* visuals closer to head are lower in z-order */
     struct list entry;
     struct composition_visual *parent;
@@ -137,6 +137,9 @@ static inline struct composition_visual *impl_from_IDCompositionVisualUnknown(ID
 }
 
 void dcomp_lock(void);
+void compositor_add_target(struct composition_target *target);
+void compositor_remove_target(struct composition_target *target);
+void compositor_commit(void);
 void dcomp_unlock(void);
 HRESULT create_surface(struct composition_surface_factory *factory, UINT width, UINT height,
         DXGI_FORMAT pixel_format, DXGI_ALPHA_MODE alpha_mode, IDCompositionSurface **dcomp_surface);
