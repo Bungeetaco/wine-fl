@@ -221,6 +221,19 @@ static const struct column col_logicaldisktopartition[] =
     { L"Antecedent", CIM_REFERENCE|COL_FLAG_DYNAMIC|COL_FLAG_KEY },
     { L"Dependent",  CIM_REFERENCE|COL_FLAG_DYNAMIC|COL_FLAG_KEY },
 };
+static const struct column col_msft_netadapter[] =
+{
+    { L"DeviceID",             CIM_STRING|COL_FLAG_DYNAMIC|COL_FLAG_KEY },
+    { L"InterfaceDescription", CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"InterfaceIndex",       CIM_UINT32 },
+    { L"InterfaceType",        CIM_UINT32 },
+    { L"MacAddress",           CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"Name",                 CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"NdisPhysicalMedium",   CIM_UINT32 },
+    { L"PermanentAddress",     CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"PNPDeviceID",          CIM_STRING|COL_FLAG_DYNAMIC },
+    { L"Virtual",              CIM_BOOLEAN },
+};
 static const struct column col_msft_phys_disk[] =
 {
     { L"AdapterSerialNumber",               CIM_STRING },
@@ -812,6 +825,19 @@ struct record_logicaldisktopartition
 {
     const WCHAR *antecedent;
     const WCHAR *dependent;
+};
+struct record_msft_netadapter
+{
+    const WCHAR *device_id;
+    const WCHAR *interface_description;
+    UINT32       interface_index;
+    UINT32       interface_type;
+    const WCHAR *mac_address;
+    const WCHAR *name;
+    UINT32       ndis_physical_medium;
+    const WCHAR *permanent_address;
+    const WCHAR *pnp_device_id;
+    int          is_virtual;
 };
 struct record_msft_phys_disk
 {
@@ -5121,6 +5147,81 @@ static enum fill_status fill_msft_phys_disk( struct table *table, const struct e
     return status;
 }
 
+/* MSFT_NetAdapter formats addresses as hex digits, with sep between bytes when sep is set. */
+static WCHAR *get_netadapter_address( const BYTE *addr, ULONG len, WCHAR sep )
+{
+    WCHAR *ret, *p;
+    ULONG i;
+
+    if (!len || !(ret = malloc( len * 3 * sizeof(WCHAR) ))) return NULL;
+    for (i = 0, p = ret; i < len; i++)
+    {
+        if (i && sep) *p++ = sep;
+        p += swprintf( p, 3, L"%02X", addr[i] );
+    }
+    return ret;
+}
+
+static enum fill_status fill_msft_netadapter( struct table *table, const struct expr *cond )
+{
+    struct record_msft_netadapter *rec;
+    MIB_IF_TABLE2 *if_table;
+    WCHAR pnp_device_id[64];
+    UINT i, row = 0, offset = 0;
+    enum fill_status status = FILL_STATUS_UNFILTERED;
+
+    if (GetIfTable2( &if_table )) return FILL_STATUS_FAILED;
+    if (!resize_table( table, if_table->NumEntries, sizeof(*rec) ))
+    {
+        FreeMibTable( if_table );
+        return FILL_STATUS_FAILED;
+    }
+    for (i = 0; i < if_table->NumEntries; i++)
+    {
+        const MIB_IF_ROW2 *ifrow = &if_table->Table[i];
+        BOOL hw = ifrow->InterfaceAndOperStatusFlags.HardwareInterface;
+
+        if (ifrow->Type == IF_TYPE_SOFTWARE_LOOPBACK) continue;
+
+        /* Windows lists software adapters under ROOT\NET, hardware ones under their bus. */
+        if (hw)
+            swprintf( pnp_device_id, ARRAY_SIZE(pnp_device_id),
+                      L"PCI\\VEN_8086&DEV_100E&SUBSYS_001E8086&REV_02\\3&267A616A&1&%02X", ifrow->InterfaceIndex );
+        else
+            swprintf( pnp_device_id, ARRAY_SIZE(pnp_device_id), L"ROOT\\NET\\%04u", ifrow->InterfaceIndex );
+
+        rec = (struct record_msft_netadapter *)(table->data + offset);
+        rec->device_id             = guid_to_str( &ifrow->InterfaceGuid );
+        rec->interface_description = wcsdup( ifrow->Description );
+        rec->interface_index       = ifrow->InterfaceIndex;
+        rec->interface_type        = ifrow->Type;
+        rec->mac_address           = get_netadapter_address( ifrow->PhysicalAddress, ifrow->PhysicalAddressLength, '-' );
+        rec->name                  = wcsdup( ifrow->Alias );
+        rec->ndis_physical_medium  = ifrow->PhysicalMediumType;
+        rec->permanent_address     = get_netadapter_address( ifrow->PermanentPhysicalAddress,
+                                                             ifrow->PhysicalAddressLength, 0 );
+        rec->pnp_device_id         = wcsdup( pnp_device_id );
+        rec->is_virtual            = hw ? 0 : -1;
+        if (!match_row( table, row, cond, &status ))
+        {
+            free_row_values( table, row );
+            continue;
+        }
+        offset += sizeof(*rec);
+        row++;
+    }
+    TRACE("created %u rows\n", row);
+    table->num_rows = row;
+
+    FreeMibTable( if_table );
+    return status;
+}
+
+static struct table standardcimv2_builtin_classes[] =
+{
+    { L"MSFT_NetAdapter", C(col_msft_netadapter), 0, 0, NULL, fill_msft_netadapter },
+};
+
 static struct table win_storage_builtin_classes[] =
 {
     { L"MSFT_PhysicalDisk", C(col_msft_phys_disk), 0, 0, NULL, fill_msft_phys_disk },
@@ -5140,7 +5241,7 @@ builtin_namespaces[WBEMPROX_NAMESPACE_LAST] =
     {L"cimv2", cimv2_builtin_classes, ARRAY_SIZE(cimv2_builtin_classes)},
     {L"Microsoft\\Windows\\Storage", win_storage_builtin_classes, ARRAY_SIZE(win_storage_builtin_classes)},
     {L"SecurityCenter2", NULL, 0},
-    {L"StandardCimv2", NULL, 0},
+    {L"StandardCimv2", standardcimv2_builtin_classes, ARRAY_SIZE(standardcimv2_builtin_classes)},
     {L"wmi", wmi_builtin_classes, ARRAY_SIZE(wmi_builtin_classes)},
 };
 

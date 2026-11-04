@@ -2675,6 +2675,76 @@ static void test_MSFT_PhysicalDisk( IWbemLocator *locator )
     SysFreeString( query );
 }
 
+static void test_MSFT_NetAdapter( IWbemLocator *locator )
+{
+    BSTR path = SysAllocString( L"ROOT\\StandardCimv2" );
+    BSTR wql = SysAllocString( L"wql" );
+    IEnumWbemClassObject *result;
+    IWbemServices *services;
+    IWbemClassObject *obj;
+    VARIANT val;
+    ULONG count, rows = 0;
+    BSTR query;
+    HRESULT hr;
+
+    hr = IWbemLocator_ConnectServer( locator, path, NULL, NULL, NULL, 0, NULL, NULL, &services );
+    ok( hr == S_OK, "failed to get IWbemServices interface %#lx\n", hr );
+
+    query = SysAllocString( L"SELECT * FROM MSFT_NetAdapter" );
+    hr = IWbemServices_ExecQuery( services, wql, query, 0, NULL, &result );
+    ok( hr == S_OK, "got %#lx\n", hr );
+    SysFreeString( query );
+
+    for (;;)
+    {
+        hr = IEnumWbemClassObject_Next( result, 10000, 1, &obj, &count );
+        if (hr != S_OK) break;
+
+        check_property( obj, L"DeviceID", VT_BSTR, CIM_STRING );
+        check_property( obj, L"InterfaceDescription", VT_BSTR, CIM_STRING );
+        check_property( obj, L"InterfaceIndex", VT_I4, CIM_UINT32 );
+        check_property( obj, L"InterfaceType", VT_I4, CIM_UINT32 );
+        check_property_nullable( obj, L"MacAddress", VT_BSTR, CIM_STRING );
+        check_property( obj, L"Name", VT_BSTR, CIM_STRING );
+        check_property( obj, L"NdisPhysicalMedium", VT_I4, CIM_UINT32 );
+        check_property_nullable( obj, L"PermanentAddress", VT_BSTR, CIM_STRING );
+        check_property_nullable( obj, L"PNPDeviceID", VT_BSTR, CIM_STRING );
+        check_property( obj, L"Virtual", VT_BOOL, CIM_BOOLEAN );
+
+        hr = IWbemClassObject_Get( obj, L"PermanentAddress", 0, &val, NULL, NULL );
+        ok( hr == S_OK, "got %#lx\n", hr );
+        if (V_VT( &val ) == VT_BSTR)
+            ok( wcslen( V_BSTR( &val ) ) == 12 && !wcschr( V_BSTR( &val ), '-' ),
+                "unexpected PermanentAddress %s\n", wine_dbgstr_w( V_BSTR( &val ) ) );
+        VariantClear( &val );
+        IWbemClassObject_Release( obj );
+        rows++;
+    }
+    ok( hr == WBEM_S_FALSE, "got %#lx\n", hr );
+    ok( rows > 0, "no network adapters\n" );
+    IEnumWbemClassObject_Release( result );
+
+    /* Licensing libraries fingerprint the machine with physical adapters. */
+    query = SysAllocString( L"SELECT DeviceID, PermanentAddress, PNPDeviceID FROM MSFT_NetAdapter WHERE "
+                            L"Virtual = FALSE AND (InterfaceType = 6 OR InterfaceType = 71) AND "
+                            L"NOT PNPDeviceID LIKE \"ROOT\\\\%\"" );
+    hr = IWbemServices_ExecQuery( services, wql, query, 0, NULL, &result );
+    ok( hr == S_OK, "got %#lx\n", hr );
+    SysFreeString( query );
+    for (;;)
+    {
+        hr = IEnumWbemClassObject_Next( result, 10000, 1, &obj, &count );
+        if (hr != S_OK) break;
+        check_property( obj, L"PermanentAddress", VT_BSTR, CIM_STRING );
+        IWbemClassObject_Release( obj );
+    }
+    IEnumWbemClassObject_Release( result );
+
+    IWbemServices_Release( services );
+    SysFreeString( wql );
+    SysFreeString( path );
+}
+
 static void test_SecurityCenter2( IWbemLocator *locator )
 {
     BSTR path = SysAllocString( L"ROOT\\SecurityCenter2" );
@@ -2776,6 +2846,7 @@ START_TEST(query)
     test_empty_namespace( locator );
     test_MSSMBios_RawSMBiosTables( locator );
     test_MSFT_PhysicalDisk( locator );
+    test_MSFT_NetAdapter( locator );
     test_SecurityCenter2( locator );
 
     SysFreeString( path );
