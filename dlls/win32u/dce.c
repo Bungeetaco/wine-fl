@@ -749,7 +749,12 @@ void window_surface_set_shape( struct window_surface *surface, HRGN shape_region
 
     window_surface_unlock( surface );
 
-    window_surface_flush( surface );
+    /* Called from update_surface_region() with the user lock held: don't present
+     * client surfaces from here, the driver's present takes its own window data
+     * lock, which the driver holds while calling back into win32u (lock order
+     * inversion, deadlocks window moves against window creation/destruction on
+     * other threads). */
+    window_surface_flush_internal( surface, NULL );
 }
 
 /*******************************************************************
