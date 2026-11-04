@@ -117,6 +117,8 @@ static const struct window_surface_funcs offscreen_window_surface_funcs =
     .destroy = offscreen_window_surface_destroy
 };
 
+static BOOL window_surface_flush_internal( struct window_surface *surface, RECT *flushed_rect );
+
 static void create_offscreen_window_surface( HWND hwnd, const RECT *surface_rect, struct window_surface **window_surface )
 {
     char buffer[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
@@ -208,7 +210,7 @@ static BOOL scaled_surface_flush( struct window_surface *window_surface, const R
                                     window_surface->alpha_bits, window_surface->alpha_mask );
     }
 
-    window_surface_flush( surface->target_surface );
+    window_surface_flush_internal( surface->target_surface, NULL );
     return TRUE;
 }
 
@@ -613,7 +615,7 @@ void window_surface_unlock( struct window_surface *surface )
     pthread_mutex_unlock( &surface->mutex );
 }
 
-void window_surface_flush( struct window_surface *surface )
+static BOOL window_surface_flush_internal( struct window_surface *surface, RECT *flushed_rect )
 {
     char color_buf[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
     char shape_buf[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
@@ -621,6 +623,7 @@ void window_surface_flush( struct window_surface *surface )
     BITMAPINFO *shape_info = (BITMAPINFO *)shape_buf;
     RECT dirty = surface->rect, bounds;
     void *color_bits;
+    BOOL flushed = FALSE;
 
     window_surface_lock( surface );
 
@@ -642,10 +645,27 @@ void window_surface_flush( struct window_surface *surface )
 
         if (surface->funcs->flush( surface, &surface->rect, &dirty, color_info, color_bits,
                                    shape_changed, shape_info, shape_bits ))
+        {
             reset_bounds( &surface->bounds );
+            flushed = TRUE;
+            if (flushed_rect)
+            {
+                *flushed_rect = dirty;
+                OffsetRect( flushed_rect, surface->rect.left, surface->rect.top );
+            }
+        }
     }
 
     window_surface_unlock( surface );
+    return flushed;
+}
+
+void window_surface_flush( struct window_surface *surface )
+{
+    RECT flushed_rect;
+
+    if (window_surface_flush_internal( surface, &flushed_rect ))
+        present_client_surfaces( surface->hwnd, &flushed_rect );
 }
 
 void window_surface_set_layered( struct window_surface *surface, COLORREF color_key, UINT alpha_bits, UINT alpha_mask )
