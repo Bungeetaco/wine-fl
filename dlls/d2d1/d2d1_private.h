@@ -221,6 +221,12 @@ struct d2d_device_context
     struct d2d_clip_stack clip_stack;
 
     struct d2d_indexed_objects vertex_buffers;
+
+    /* See d2d_device_context_draw(). */
+    BOOL keep_d3d_state_bound;
+    BOOL in_draw;
+    DWORD d3d_state_bound_thread;
+    ID3DDeviceContextState *saved_d3d_state;
 };
 
 HRESULT d2d_d3d_create_render_target(struct d2d_device *device, IDXGISurface *surface, IUnknown *outer_unknown,
