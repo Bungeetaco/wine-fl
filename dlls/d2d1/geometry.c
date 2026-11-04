@@ -2295,14 +2295,48 @@ static void d2d_cdt_cut_edges(struct d2d_cdt *cdt, struct d2d_cdt_edge_ref *end_
     d2d_cdt_destroy_edge(cdt, &next);
 }
 
+/* Log the figures of a geometry whose triangulation failed, once per process, with
+ * the coordinates as raw IEEE bits so the shape can be reproduced exactly. */
+static void d2d_geometry_dump_figures(const struct d2d_geometry *geometry)
+{
+    static LONG dumped;
+    const struct d2d_figure *figure;
+    size_t i, j;
+
+    if (InterlockedExchange(&dumped, 1))
+        return;
+    for (i = 0; i < geometry->u.path.figure_count; ++i)
+    {
+        figure = &geometry->u.path.figures[i];
+        ERR("figure %lu: flags %#x, %lu vertices.\n", (unsigned long)i, figure->flags,
+                (unsigned long)figure->vertex_count);
+        for (j = 0; j < figure->vertex_count; ++j)
+            ERR("  %08x %08x %u\n", *(const UINT32 *)&figure->vertices[j].x,
+                    *(const UINT32 *)&figure->vertices[j].y, figure->vertex_types[j]);
+    }
+}
+
 static BOOL d2d_cdt_insert_segment(struct d2d_cdt *cdt, struct d2d_geometry *geometry,
         const struct d2d_cdt_edge_ref *origin, struct d2d_cdt_edge_ref *edge, size_t end_vertex)
 {
-    struct d2d_cdt_edge_ref base_edge, current, new_origin, next, target;
-    size_t current_destination, current_origin;
+    struct d2d_cdt_edge_ref base_edge, current, next, start, target;
+    size_t current_destination, current_origin, steps = 0, max_steps;
 
-    for (current = *origin;; current = next)
+    /* Continuing from a new origin restarts the loop instead of recursing: a segment
+     * crossing many collinear vertices would otherwise recurse once per vertex and
+     * can exhaust the stack. Each step visits an edge of the triangulation, so a walk
+     * that makes progress ends long before this bound; on some degenerate input it
+     * cycles instead, and failing beats hanging the caller. */
+    max_steps = 4 * cdt->edge_count + 64;
+    start = *origin;
+    for (current = start;; current = next)
     {
+        if (++steps > max_steps)
+        {
+            ERR("Segment insertion is not converging.\n");
+            d2d_geometry_dump_figures(geometry);
+            return FALSE;
+        }
         d2d_cdt_edge_next_origin(cdt, &next, &current);
 
         current_destination = d2d_cdt_edge_destination(cdt, &current);
@@ -2319,8 +2353,9 @@ static BOOL d2d_cdt_insert_segment(struct d2d_cdt *cdt, struct d2d_geometry *geo
                 && (cdt->vertices[current_destination].y > cdt->vertices[current_origin].y)
                 == (cdt->vertices[end_vertex].y > cdt->vertices[current_origin].y))
         {
-            d2d_cdt_edge_sym(&new_origin, &current);
-            return d2d_cdt_insert_segment(cdt, geometry, &new_origin, edge, end_vertex);
+            d2d_cdt_edge_sym(&start, &current);
+            next = start;
+            continue;
         }
 
         if (d2d_cdt_rightof(cdt, end_vertex, &next) && d2d_cdt_leftof(cdt, end_vertex, &current))
@@ -2328,7 +2363,7 @@ static BOOL d2d_cdt_insert_segment(struct d2d_cdt *cdt, struct d2d_geometry *geo
             d2d_cdt_edge_next_left(cdt, &base_edge, &current);
 
             d2d_cdt_edge_sym(&base_edge, &base_edge);
-            d2d_cdt_cut_edges(cdt, &target, &base_edge, d2d_cdt_edge_origin(cdt, origin), end_vertex);
+            d2d_cdt_cut_edges(cdt, &target, &base_edge, d2d_cdt_edge_origin(cdt, &start), end_vertex);
             d2d_cdt_destroy_edge(cdt, &base_edge);
 
             if (!d2d_cdt_connect(cdt, &base_edge, &target, &current))
@@ -2342,11 +2377,12 @@ static BOOL d2d_cdt_insert_segment(struct d2d_cdt *cdt, struct d2d_geometry *geo
 
             if (d2d_cdt_edge_origin(cdt, edge) == end_vertex)
                 return TRUE;
-            new_origin = *edge;
-            return d2d_cdt_insert_segment(cdt, geometry, &new_origin, edge, end_vertex);
+            start = *edge;
+            next = start;
+            continue;
         }
 
-        if (next.idx == origin->idx)
+        if (next.idx == start.idx)
         {
             ERR("Triangle not found.\n");
             return FALSE;
@@ -2858,7 +2894,9 @@ static HRESULT d2d_path_geometry_triangulate(struct d2d_geometry *geometry)
     qsort(vertices, vertex_count, sizeof(*vertices), d2d_cdt_compare_vertices);
     for (i = 1; i < vertex_count; ++i)
     {
-        if (!memcmp(&vertices[i - 1], &vertices[i], sizeof(*vertices)))
+        /* Compare like the sort and bsearch() do: memcmp() keeps 0.0f and -0.0f
+         * apart, leaving coincident vertices that the triangulation cannot handle. */
+        if (!d2d_cdt_compare_vertices(&vertices[i - 1], &vertices[i]))
         {
             --vertex_count;
             memmove(&vertices[i], &vertices[i + 1], (vertex_count - i) * sizeof(*vertices));
