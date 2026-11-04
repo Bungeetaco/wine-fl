@@ -390,13 +390,66 @@ static void STDMETHODCALLTYPE dxgi_factory_UnregisterOcclusionStatus(IWineDXGIFa
 static HRESULT STDMETHODCALLTYPE dxgi_factory_CreateSwapChainForComposition(IWineDXGIFactory *iface,
         IUnknown *device, const DXGI_SWAP_CHAIN_DESC1 *desc, IDXGIOutput *output, IDXGISwapChain1 **swapchain)
 {
-    HWND hwnd;
+    IWineDXGISwapChainFactory *swapchain_factory;
+    DXGI_SWAP_CHAIN_DESC1 composition_desc;
+    IDXGISwapChain1 *object;
+    HWND window;
+    HRESULT hr;
 
-    FIXME("iface %p, device %p, desc %p, output %p, swapchain %p stub!\n",
+    TRACE("iface %p, device %p, desc %p, output %p, swapchain %p.\n",
             iface, device, desc, output, swapchain);
 
-    hwnd = CreateWindowA("static", NULL, WS_POPUP, 0, 0, desc->Width, desc->Height, 0, 0, 0, NULL);
-    return dxgi_factory_CreateSwapChainForHwnd(iface, device, hwnd, desc, NULL, output, swapchain);
+    if (!device || !desc || !swapchain)
+        return DXGI_ERROR_INVALID_CALL;
+    *swapchain = NULL;
+
+    if (desc->SwapEffect != DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL && desc->SwapEffect != DXGI_SWAP_EFFECT_FLIP_DISCARD)
+    {
+        WARN("Invalid swap effect %#x for a composition swapchain.\n", desc->SwapEffect);
+        return DXGI_ERROR_INVALID_CALL;
+    }
+    if (!desc->Width || !desc->Height)
+    {
+        WARN("Invalid size %ux%u for a composition swapchain.\n", desc->Width, desc->Height);
+        return DXGI_ERROR_INVALID_CALL;
+    }
+
+    /* Only D3D10/11 devices; dcomp reads composition content back through D3D11. */
+    if (FAILED(IUnknown_QueryInterface(device, &IID_IWineDXGISwapChainFactory, (void **)&swapchain_factory)))
+    {
+        FIXME("Composition swapchains are only implemented for D3D10/11 devices.\n");
+        return E_NOTIMPL;
+    }
+    IWineDXGISwapChainFactory_Release(swapchain_factory);
+
+    /* There is no compositor to hand the buffers to. Present into a hidden
+     * window instead and let dcomp.dll read the presented buffers back. */
+    /* A message-only window: it is never shown, and broadcasts do not wait on
+     * the thread that created the swapchain. */
+    if (!(window = CreateWindowExW(0, L"static", NULL, WS_DISABLED, 0, 0,
+            desc->Width, desc->Height, HWND_MESSAGE, NULL, NULL, NULL)))
+        return HRESULT_FROM_WIN32(GetLastError());
+
+    /* wined3d discards a FLIP_DISCARD buffer once it has been presented, but
+     * that is the buffer dcomp.dll reads the frame from. */
+    composition_desc = *desc;
+    composition_desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    if (FAILED(hr = dxgi_factory_CreateSwapChainForHwnd(iface, device, window, &composition_desc, NULL, output, &object)))
+    {
+        DestroyWindow(window);
+        return hr;
+    }
+
+    if (!d3d11_swapchain_set_composition_window(object, window, desc->AlphaMode, desc->SwapEffect))
+    {
+        ERR("Unexpected swapchain implementation.\n");
+        IDXGISwapChain1_Release(object);
+        DestroyWindow(window);
+        return E_FAIL;
+    }
+
+    *swapchain = object;
+    return S_OK;
 }
 
 static UINT STDMETHODCALLTYPE dxgi_factory_GetCreationFlags(IWineDXGIFactory *iface)

@@ -186,7 +186,15 @@ struct d3d11_swapchain
     IDXGIOutput *target;
     LONG present_count;
     LONG in_set_fullscreen_state;
+
+    /* Hidden window backing a CreateSwapChainForComposition() swapchain. */
+    HWND composition_window;
+    DXGI_ALPHA_MODE alpha_mode;
+    DXGI_SWAP_EFFECT swap_effect;
 };
+
+BOOL d3d11_swapchain_set_composition_window(IDXGISwapChain1 *iface, HWND window,
+        DXGI_ALPHA_MODE alpha_mode, DXGI_SWAP_EFFECT swap_effect);
 
 HRESULT d3d11_swapchain_init(struct d3d11_swapchain *swapchain, struct dxgi_device *device,
         struct wined3d_swapchain_desc *desc, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC *fullscreen_desc);
