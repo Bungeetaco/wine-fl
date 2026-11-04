@@ -439,6 +439,15 @@ static void text_source_get_u32_char(struct text_source_context *context)
     /* Make sure to have full pair of surrogates */
     text_source_read_more(context);
 
+    /* The source may have no more text at this position (NULL or empty), or have
+     * failed: that is the end of the text, as in text_source_get_next_u32_char(). */
+    if (!context->text || context->cursor >= context->chunk_length)
+    {
+        context->ch = 0;
+        context->end = TRUE;
+        return;
+    }
+
     available = context->chunk_length - context->cursor;
     text = context->text + context->cursor;
 
