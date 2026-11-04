@@ -17,6 +17,7 @@
  */
 
 #include "dxgi_private.h"
+#include "winternl.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(dxgi);
 
@@ -363,14 +364,49 @@ static HRESULT STDMETHODCALLTYPE dxgi_output_FindClosestMatchingMode(IDXGIOutput
 
 static HRESULT STDMETHODCALLTYPE dxgi_output_WaitForVBlank(IDXGIOutput6 *iface)
 {
-    static BOOL once = FALSE;
+    struct dxgi_output *output = impl_from_IDXGIOutput6(iface);
+    static LARGE_INTEGER frequency;
+    struct wined3d_display_mode mode;
+    enum wined3d_display_rotation rotation;
+    LARGE_INTEGER now, timeout;
+    unsigned int refresh_rate = 0;
+    ULONGLONG period, next;
+    static BOOL once;
 
+    TRACE("iface %p.\n", iface);
+
+    /* There is no portable way to wait for the real vertical blank here.
+     * Emulate it by sleeping until the next refresh interval boundary of the
+     * output's current display mode, measured on the performance counter, so
+     * that callers which pace their redraws with this call (e.g. JUCE 7's
+     * VSyncThread) keep running instead of spinning on E_NOTIMPL. */
     if (!once++)
-        FIXME("iface %p stub!\n", iface);
-    else
-        TRACE("iface %p stub!\n", iface);
+        FIXME("iface %p, emulating vertical blank from the display mode refresh rate.\n", iface);
 
-    return E_NOTIMPL;
+    wined3d_mutex_lock();
+    if (SUCCEEDED(wined3d_output_get_display_mode(output->wined3d_output, &mode, &rotation)))
+        refresh_rate = mode.refresh_rate;
+    wined3d_mutex_unlock();
+
+    if (refresh_rate < 24 || refresh_rate > 1000)
+        refresh_rate = 60;
+
+    if (!frequency.QuadPart)
+        QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&now);
+
+    period = frequency.QuadPart / refresh_rate;
+    if (!period)
+        period = 1;
+    next = (now.QuadPart / period + 1) * period;
+
+    /* Relative timeout in 100ns units. */
+    timeout.QuadPart = -(LONGLONG)(((next - now.QuadPart) * 10000000) / frequency.QuadPart);
+    if (!timeout.QuadPart)
+        timeout.QuadPart = -1;
+    NtDelayExecution(FALSE, &timeout);
+
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE dxgi_output_TakeOwnership(IDXGIOutput6 *iface, IUnknown *device, BOOL exclusive)
