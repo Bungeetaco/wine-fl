@@ -28,6 +28,7 @@
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <errno.h>
 
@@ -80,6 +81,7 @@
 #include "nldef.h"
 #include "ifdef.h"
 #include "netiodef.h"
+#include "ntddndis.h"
 #include "ddk/wdm.h"
 #include "wine/nsi.h"
 #include "wine/list.h"
@@ -100,6 +102,7 @@ struct if_entry
     IF_PHYSICAL_ADDRESS if_phys_addr;
     UINT if_index;
     UINT if_type;
+    BOOL if_hw;
 };
 
 static struct list if_list = LIST_INIT( if_list );
@@ -275,6 +278,21 @@ static WCHAR *strdupAtoW( const char *str )
     return ret;
 }
 
+/* Interfaces backed by a device (a network card) are hardware; bridges, veth, tun and
+ * other software interfaces have no device link in sysfs. */
+static BOOL if_is_hardware( const char *name, UINT type )
+{
+#ifdef __linux__
+    char filename[64];
+    struct stat st;
+
+    snprintf( filename, sizeof(filename), "/sys/class/net/%s/device", name );
+    return !stat( filename, &st );
+#else
+    return type != MIB_IF_TYPE_LOOPBACK;
+#endif
+}
+
 static struct if_entry *add_entry( UINT index, char *name )
 {
     struct if_entry *entry;
@@ -294,6 +312,7 @@ static struct if_entry *add_entry( UINT index, char *name )
     }
 
     if_get_physical( name, &entry->if_type, &entry->if_phys_addr );
+    entry->if_hw = if_is_hardware( name, entry->if_type );
 
     entry->if_luid.Info.Reserved = 0;
     entry->if_luid.Info.NetLuidIndex = index;
@@ -484,13 +503,16 @@ static void ifinfo_fill_entry( struct if_entry *entry, NET_LUID *key, struct nsi
         stat->unk = 0;
         stat->conn_type = NET_IF_CONNECTION_DEDICATED;
         memcpy( &stat->if_guid, &entry->if_guid, sizeof(entry->if_guid) );
-        stat->conn_present = entry->if_type != MIB_IF_TYPE_LOOPBACK;
+        stat->conn_present = entry->if_hw;
         memcpy( &stat->perm_phys_addr, &entry->if_phys_addr, sizeof(entry->if_phys_addr) );
-        stat->flags.hw = entry->if_type != MIB_IF_TYPE_LOOPBACK;
+        stat->flags.hw = entry->if_hw;
         stat->flags.filter = 0;
         stat->flags.unk = 0;
         stat->media_type = 0;
-        stat->phys_medium_type = 0;
+        if (!entry->if_hw) stat->phys_medium_type = NdisPhysicalMediumUnspecified;
+        else if (entry->if_type == IF_TYPE_IEEE80211) stat->phys_medium_type = NdisPhysicalMediumNative802_11;
+        else if (entry->if_type == MIB_IF_TYPE_ETHERNET) stat->phys_medium_type = NdisPhysicalMedium802_3;
+        else stat->phys_medium_type = NdisPhysicalMediumUnspecified;
     }
 }
 
