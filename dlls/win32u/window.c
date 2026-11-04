@@ -443,6 +443,29 @@ void client_surface_present( struct client_surface *surface )
     pthread_mutex_unlock( &surfaces_lock );
 }
 
+void present_client_surfaces( HWND hwnd, const RECT *rect )
+{
+    struct client_surface *surface;
+    RECT intersect;
+    HDC hdc;
+
+    pthread_mutex_lock( &surfaces_lock );
+
+    LIST_FOR_EACH_ENTRY( surface, &client_surfaces, struct client_surface, entry )
+    {
+        if (surface->toplevel != hwnd || !InterlockedCompareExchange( &surface->offscreen, 0, 0 )) continue;
+        if (!intersect_rect( &intersect, &surface->virtual_rect, rect )) continue;
+        if (!(hdc = NtUserGetDCEx( surface->hwnd, 0, DCX_CACHE | DCX_USESTYLE ))) continue;
+
+        TRACE( "presenting overlapping %s after toplevel %p flush %s\n",
+               debugstr_client_surface( surface ), hwnd, wine_dbgstr_rect( rect ) );
+        surface->funcs->present( surface, hdc );
+        NtUserReleaseDC( surface->hwnd, hdc );
+    }
+
+    pthread_mutex_unlock( &surfaces_lock );
+}
+
 void client_surface_update( struct client_surface *surface )
 {
     pthread_mutex_lock( &surfaces_lock );
