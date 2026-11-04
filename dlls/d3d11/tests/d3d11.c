@@ -7189,6 +7189,218 @@ static void test_state_refcounting(const D3D_FEATURE_LEVEL feature_level)
     ok(!refcount, "Device has %lu references left.\n", refcount);
 }
 
+static void draw_dynamic_color_quad(struct d3d11_test_context *context, ID3D11Buffer *cb, const struct vec4 *color)
+{
+    D3D11_MAPPED_SUBRESOURCE map;
+    HRESULT hr;
+
+    hr = ID3D11DeviceContext_Map(context->immediate_context, (ID3D11Resource *)cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &map);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    memcpy(map.pData, color, sizeof(*color));
+    ID3D11DeviceContext_Unmap(context->immediate_context, (ID3D11Resource *)cb, 0);
+    draw_quad(context);
+}
+
+/* Rendering must follow SwapDeviceContextState(): bindings the swapped-in
+ * state shares with the previous one stay, and everything that differs is
+ * applied, also when the application's Set*() calls are redundant with the
+ * swapped-in state. Direct2D swaps around every primitive. */
+static void test_device_context_state_draw(void)
+{
+    static const DWORD ps_ld_code[] =
+    {
+#if 0
+        Texture2D t;
+
+        float miplevel;
+
+        float4 main(float4 position : SV_POSITION) : SV_TARGET
+        {
+            float3 p;
+            t.GetDimensions(miplevel, p.x, p.y, p.z);
+            p.z = miplevel;
+            p *= float3(position.x / 640.0f, position.y / 480.0f, 1.0f);
+            return t.Load(int3(p));
+        }
+#endif
+        0x43425844, 0xbdda6bdf, 0xc6ffcdf1, 0xa58596b3, 0x822383f0, 0x00000001, 0x000001ac, 0x00000003,
+        0x0000002c, 0x00000060, 0x00000094, 0x4e475349, 0x0000002c, 0x00000001, 0x00000008, 0x00000020,
+        0x00000000, 0x00000001, 0x00000003, 0x00000000, 0x0000030f, 0x505f5653, 0x5449534f, 0x004e4f49,
+        0x4e47534f, 0x0000002c, 0x00000001, 0x00000008, 0x00000020, 0x00000000, 0x00000000, 0x00000003,
+        0x00000000, 0x0000000f, 0x545f5653, 0x45475241, 0xabab0054, 0x52444853, 0x00000110, 0x00000040,
+        0x00000044, 0x04000059, 0x00208e46, 0x00000000, 0x00000001, 0x04001858, 0x00107000, 0x00000000,
+        0x00005555, 0x04002064, 0x00101032, 0x00000000, 0x00000001, 0x03000065, 0x001020f2, 0x00000000,
+        0x02000068, 0x00000001, 0x0600001c, 0x00100012, 0x00000000, 0x0020800a, 0x00000000, 0x00000000,
+        0x0700003d, 0x001000f2, 0x00000000, 0x0010000a, 0x00000000, 0x00107e46, 0x00000000, 0x07000038,
+        0x00100032, 0x00000000, 0x00100046, 0x00000000, 0x00101046, 0x00000000, 0x06000036, 0x001000c2,
+        0x00000000, 0x00208006, 0x00000000, 0x00000000, 0x0a000038, 0x001000f2, 0x00000000, 0x00100e46,
+        0x00000000, 0x00004002, 0x3acccccd, 0x3b088889, 0x3f800000, 0x3f800000, 0x0500001b, 0x001000f2,
+        0x00000000, 0x00100e46, 0x00000000, 0x0700002d, 0x001020f2, 0x00000000, 0x00100e46, 0x00000000,
+        0x00107e46, 0x00000000, 0x0100003e,
+    };
+    static const struct vec4 red = {1.0f, 0.0f, 0.0f, 1.0f}, blue = {0.0f, 0.0f, 1.0f, 1.0f};
+    static const struct vec4 yellow = {1.0f, 1.0f, 0.0f, 1.0f}, magenta = {1.0f, 0.0f, 1.0f, 1.0f};
+    static const float white[] = {1.0f, 1.0f, 1.0f, 1.0f};
+    static const DWORD red_texels[16] = {0xff0000ff, 0xff0000ff, 0xff0000ff, 0xff0000ff,
+            0xff0000ff, 0xff0000ff, 0xff0000ff, 0xff0000ff, 0xff0000ff, 0xff0000ff, 0xff0000ff, 0xff0000ff,
+            0xff0000ff, 0xff0000ff, 0xff0000ff, 0xff0000ff};
+    static const DWORD cyan_texels[16] = {0xffffff00, 0xffffff00, 0xffffff00, 0xffffff00,
+            0xffffff00, 0xffffff00, 0xffffff00, 0xffffff00, 0xffffff00, 0xffffff00, 0xffffff00, 0xffffff00,
+            0xffffff00, 0xffffff00, 0xffffff00, 0xffffff00};
+    ID3D11ShaderResourceView *srv_red, *srv_cyan;
+    ID3DDeviceContextState *state_b, *prev_state;
+    struct d3d11_test_context test_context;
+    D3D11_SUBRESOURCE_DATA resource_data;
+    ID3D11Texture2D *rt2, *tex_red, *tex_cyan;
+    ID3D11Buffer *zero_cb, *dynamic_cb;
+    D3D11_TEXTURE2D_DESC texture_desc;
+    D3D_FEATURE_LEVEL feature_level;
+    ID3D11DeviceContext1 *context1;
+    ID3D11RenderTargetView *rtv2;
+    ID3D11DeviceContext *context;
+    D3D11_BUFFER_DESC buffer_desc;
+    ID3D11PixelShader *ps_ld;
+    ID3D11Device1 *device1;
+    ID3D11Device *device;
+    unsigned int count;
+    D3D11_VIEWPORT vp;
+    DWORD color;
+    HRESULT hr;
+
+    if (!init_test_context(&test_context, NULL))
+        return;
+    device = test_context.device;
+    context = test_context.immediate_context;
+
+    if (FAILED(ID3D11Device_QueryInterface(device, &IID_ID3D11Device1, (void **)&device1)))
+    {
+        win_skip("ID3D11Device1 is not available.\n");
+        release_test_context(&test_context);
+        return;
+    }
+    hr = ID3D11DeviceContext_QueryInterface(context, &IID_ID3D11DeviceContext1, (void **)&context1);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    feature_level = ID3D11Device1_GetFeatureLevel(device1);
+    hr = ID3D11Device1_CreateDeviceContextState(device1, 0, &feature_level, 1, D3D11_SDK_VERSION,
+            &IID_ID3D11Device1, NULL, &state_b);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+
+    ID3D11Texture2D_GetDesc(test_context.backbuffer, &texture_desc);
+    hr = ID3D11Device_CreateTexture2D(device, &texture_desc, NULL, &rt2);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    hr = ID3D11Device_CreateRenderTargetView(device, (ID3D11Resource *)rt2, NULL, &rtv2);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+
+    texture_desc.Width = texture_desc.Height = 4;
+    texture_desc.MipLevels = texture_desc.ArraySize = 1;
+    texture_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    texture_desc.SampleDesc.Count = 1;
+    texture_desc.SampleDesc.Quality = 0;
+    texture_desc.Usage = D3D11_USAGE_DEFAULT;
+    texture_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    texture_desc.CPUAccessFlags = 0;
+    texture_desc.MiscFlags = 0;
+    resource_data.SysMemPitch = 4 * sizeof(DWORD);
+    resource_data.SysMemSlicePitch = 0;
+    resource_data.pSysMem = red_texels;
+    hr = ID3D11Device_CreateTexture2D(device, &texture_desc, &resource_data, &tex_red);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    resource_data.pSysMem = cyan_texels;
+    hr = ID3D11Device_CreateTexture2D(device, &texture_desc, &resource_data, &tex_cyan);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    hr = ID3D11Device_CreateShaderResourceView(device, (ID3D11Resource *)tex_red, NULL, &srv_red);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    hr = ID3D11Device_CreateShaderResourceView(device, (ID3D11Resource *)tex_cyan, NULL, &srv_cyan);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    hr = ID3D11Device_CreatePixelShader(device, ps_ld_code, sizeof(ps_ld_code), NULL, &ps_ld);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    zero_cb = create_buffer(device, D3D11_BIND_CONSTANT_BUFFER, sizeof(struct vec4), NULL);
+    buffer_desc.ByteWidth = sizeof(struct vec4);
+    buffer_desc.Usage = D3D11_USAGE_DYNAMIC;
+    buffer_desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    buffer_desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    buffer_desc.MiscFlags = 0;
+    buffer_desc.StructureByteStride = 0;
+    hr = ID3D11Device_CreateBuffer(device, &buffer_desc, NULL, &dynamic_cb);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+
+    /* State A, the default state: back buffer, full viewport, an unused SRV. */
+    ID3D11DeviceContext_PSSetShaderResources(context, 0, 1, &srv_red);
+    ID3D11DeviceContext_ClearRenderTargetView(context, test_context.backbuffer_rtv, white);
+    draw_color_quad(&test_context, &red);
+    check_texture_color(test_context.backbuffer, 0xff0000ff, 1);
+
+    /* State B: second render target, left half viewport, the other SRV. */
+    ID3D11DeviceContext1_SwapDeviceContextState(context1, state_b, &prev_state);
+    ID3D11DeviceContext_OMSetRenderTargets(context, 1, &rtv2, NULL);
+    ID3D11DeviceContext_ClearRenderTargetView(context, rtv2, white);
+    set_viewport(context, 0.0f, 0.0f, 320.0f, 480.0f, 0.0f, 1.0f);
+    ID3D11DeviceContext_PSSetShader(context, ps_ld, NULL, 0);
+    ID3D11DeviceContext_PSSetConstantBuffers(context, 0, 1, &zero_cb);
+    ID3D11DeviceContext_PSSetShaderResources(context, 0, 1, &srv_cyan);
+    draw_quad(&test_context);
+    color = get_texture_color(rt2, 160, 240);
+    ok(compare_color(color, 0xffffff00, 1), "Got unexpected color 0x%08lx.\n", color);
+    color = get_texture_color(rt2, 480, 240);
+    ok(compare_color(color, 0xffffffff, 1), "Got unexpected color 0x%08lx.\n", color);
+
+    /* Back to A; every Set*() call in draw_color_quad() is redundant. */
+    ID3D11DeviceContext1_SwapDeviceContextState(context1, prev_state, NULL);
+    draw_color_quad(&test_context, &blue);
+    check_texture_color(test_context.backbuffer, 0xffff0000, 1);
+    color = get_texture_color(rt2, 160, 240);
+    ok(compare_color(color, 0xffffff00, 1), "Got unexpected color 0x%08lx.\n", color);
+    color = get_texture_color(rt2, 480, 240);
+    ok(compare_color(color, 0xffffffff, 1), "Got unexpected color 0x%08lx.\n", color);
+
+    /* B again: its SRV must be back. */
+    ID3D11DeviceContext1_SwapDeviceContextState(context1, state_b, NULL);
+    set_viewport(context, 320.0f, 0.0f, 320.0f, 480.0f, 0.0f, 1.0f);
+    draw_quad(&test_context);
+    color = get_texture_color(rt2, 480, 240);
+    ok(compare_color(color, 0xffffff00, 1), "Got unexpected color 0x%08lx.\n", color);
+
+    /* A constant buffer renamed by DISCARD maps between draws, without state
+     * swaps in between. */
+    ID3D11DeviceContext_PSSetShader(context, test_context.ps, NULL, 0);
+    ID3D11DeviceContext_PSSetConstantBuffers(context, 0, 1, &dynamic_cb);
+    set_viewport(context, 0.0f, 0.0f, 320.0f, 480.0f, 0.0f, 1.0f);
+    draw_dynamic_color_quad(&test_context, dynamic_cb, &yellow);
+    set_viewport(context, 320.0f, 0.0f, 320.0f, 480.0f, 0.0f, 1.0f);
+    draw_dynamic_color_quad(&test_context, dynamic_cb, &magenta);
+    color = get_texture_color(rt2, 160, 240);
+    ok(compare_color(color, 0xff00ffff, 1), "Got unexpected color 0x%08lx.\n", color);
+    color = get_texture_color(rt2, 480, 240);
+    ok(compare_color(color, 0xffff00ff, 1), "Got unexpected color 0x%08lx.\n", color);
+
+    ID3D11DeviceContext1_SwapDeviceContextState(context1, prev_state, NULL);
+    count = 1;
+    ID3D11DeviceContext_RSGetViewports(context, &count, &vp);
+    ok(count == 1 && vp.Width == 640.0f, "Got unexpected viewport count %u, width %.8e.\n", count, vp.Width);
+    check_texture_color(test_context.backbuffer, 0xffff0000, 1);
+    /* A's SRV must be back; binding it again is redundant. */
+    ID3D11DeviceContext_PSSetShader(context, ps_ld, NULL, 0);
+    ID3D11DeviceContext_PSSetConstantBuffers(context, 0, 1, &zero_cb);
+    ID3D11DeviceContext_PSSetShaderResources(context, 0, 1, &srv_red);
+    draw_quad(&test_context);
+    check_texture_color(test_context.backbuffer, 0xff0000ff, 1);
+
+    ID3DDeviceContextState_Release(prev_state);
+    ID3D11Buffer_Release(dynamic_cb);
+    ID3D11Buffer_Release(zero_cb);
+    ID3D11PixelShader_Release(ps_ld);
+    ID3D11ShaderResourceView_Release(srv_cyan);
+    ID3D11ShaderResourceView_Release(srv_red);
+    ID3D11Texture2D_Release(tex_cyan);
+    ID3D11Texture2D_Release(tex_red);
+    ID3D11RenderTargetView_Release(rtv2);
+    ID3D11Texture2D_Release(rt2);
+    ID3DDeviceContextState_Release(state_b);
+    ID3D11DeviceContext1_Release(context1);
+    ID3D11Device1_Release(device1);
+    release_test_context(&test_context);
+}
+
 static void test_device_context_state(void)
 {
     static const GUID test_guid =
@@ -37770,6 +37982,7 @@ START_TEST(d3d11)
     queue_test(test_private_data);
     queue_for_each_feature_level(test_state_refcounting);
     queue_test(test_device_context_state);
+    queue_test(test_device_context_state_draw);
     queue_test(test_blend);
     queue_test(test_texture1d);
     queue_test(test_texture);
