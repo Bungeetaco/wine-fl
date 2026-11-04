@@ -256,6 +256,8 @@ static ULONG STDMETHODCALLTYPE d3d11_swapchain_Release(IDXGISwapChain4 *iface)
     if (!refcount)
     {
         IWineDXGIDevice *device = swapchain->device;
+        HWND composition_window = swapchain->composition_window;
+
         if (swapchain->target)
         {
             WARN("Releasing fullscreen swapchain.\n");
@@ -264,6 +266,16 @@ static ULONG STDMETHODCALLTYPE d3d11_swapchain_Release(IDXGISwapChain4 *iface)
         IWineDXGIFactory_Release(swapchain->factory);
         wined3d_swapchain_decref(swapchain->wined3d_swapchain);
         IWineDXGIDevice_Release(device);
+        /* The wined3d swapchain owned the memory of "swapchain". */
+        if (composition_window)
+        {
+            /* Only the creating thread may destroy the window; elsewhere let
+             * the static control destroy itself when it handles WM_CLOSE. */
+            if (GetWindowThreadProcessId(composition_window, NULL) == GetCurrentThreadId())
+                DestroyWindow(composition_window);
+            else
+                PostMessageW(composition_window, WM_CLOSE, 0, 0);
+        }
     }
 
     return refcount;
@@ -537,7 +549,8 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetDesc(IDXGISwapChain4 *iface,
     desc->BufferCount = wined3d_desc.backbuffer_count;
     desc->OutputWindow = wined3d_desc.device_window;
     desc->Windowed = wined3d_desc.windowed;
-    desc->SwapEffect = dxgi_swap_effect_from_wined3d(wined3d_desc.swap_effect);
+    desc->SwapEffect = swapchain->composition_window ? swapchain->swap_effect
+            : dxgi_swap_effect_from_wined3d(wined3d_desc.swap_effect);
     desc->Flags = dxgi_swapchain_flags_from_wined3d(wined3d_desc.flags);
 
     return S_OK;
@@ -681,8 +694,9 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetDesc1(IDXGISwapChain4 *iface
     desc->BufferUsage = dxgi_usage_from_wined3d_bind_flags(wined3d_desc.backbuffer_bind_flags);
     desc->BufferCount = wined3d_desc.backbuffer_count;
     desc->Scaling = DXGI_SCALING_STRETCH;
-    desc->SwapEffect = dxgi_swap_effect_from_wined3d(wined3d_desc.swap_effect);
-    desc->AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+    desc->SwapEffect = swapchain->composition_window ? swapchain->swap_effect
+            : dxgi_swap_effect_from_wined3d(wined3d_desc.swap_effect);
+    desc->AlphaMode = swapchain->composition_window ? swapchain->alpha_mode : DXGI_ALPHA_MODE_IGNORE;
     desc->Flags = dxgi_swapchain_flags_from_wined3d(wined3d_desc.flags);
 
     return S_OK;
@@ -741,6 +755,56 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetCoreWindow(IDXGISwapChain4 *
     return DXGI_ERROR_INVALID_CALL;
 }
 
+/* A flip-model Present1() with dirty rectangles shows the previously presented
+ * frame with only the dirty rectangles replaced, and applications such as
+ * JUCE 8 only redraw those rectangles. wined3d rotates its back buffers on
+ * present, so back buffer 0 holds an older frame by then. Rebuild the frame
+ * here: patch the dirty rectangles into the last presented buffer and copy the
+ * result into back buffer 0 before presenting it.
+ *
+ * This is limited to composition swapchains for now, where dcomp.dll shows
+ * the last presented buffer; HWND swapchains have the same problem. */
+static void d3d11_swapchain_merge_dirty_rects(struct d3d11_swapchain *swapchain,
+        const DXGI_PRESENT_PARAMETERS *parameters)
+{
+    struct wined3d_resource *back_buffer, *previous;
+    struct wined3d_device_context *context;
+    struct wined3d_swapchain_desc desc;
+    struct wined3d_box box;
+    unsigned int i;
+    RECT r;
+
+    wined3d_mutex_lock();
+    wined3d_swapchain_get_desc(swapchain->wined3d_swapchain, &desc);
+    if (!swapchain->composition_window || desc.swap_effect != WINED3D_SWAP_EFFECT_FLIP_SEQUENTIAL
+            || desc.backbuffer_count < 2 || !swapchain->present_count || !parameters->pDirtyRects)
+    {
+        wined3d_mutex_unlock();
+        return;
+    }
+
+    back_buffer = wined3d_texture_get_resource(wined3d_swapchain_get_back_buffer(swapchain->wined3d_swapchain, 0));
+    previous = wined3d_texture_get_resource(wined3d_swapchain_get_back_buffer(swapchain->wined3d_swapchain,
+            desc.backbuffer_count - 1));
+    context = wined3d_device_get_immediate_context(wined3d_swapchain_get_device(swapchain->wined3d_swapchain));
+
+    for (i = 0; i < parameters->DirtyRectsCount; ++i)
+    {
+        r = parameters->pDirtyRects[i];
+        r.left = max(r.left, 0);
+        r.top = max(r.top, 0);
+        r.right = min(r.right, (LONG)desc.backbuffer_width);
+        r.bottom = min(r.bottom, (LONG)desc.backbuffer_height);
+        if (r.left >= r.right || r.top >= r.bottom)
+            continue;
+        wined3d_box_set(&box, r.left, r.top, r.right, r.bottom, 0, 1);
+        wined3d_device_context_copy_sub_resource_region(context, previous, 0,
+                r.left, r.top, 0, back_buffer, 0, &box, 0);
+    }
+    wined3d_device_context_copy_resource(context, back_buffer, previous);
+    wined3d_mutex_unlock();
+}
+
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_Present1(IDXGISwapChain4 *iface,
         UINT sync_interval, UINT flags, const DXGI_PRESENT_PARAMETERS *present_parameters)
 {
@@ -750,7 +814,13 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_Present1(IDXGISwapChain4 *iface
             iface, sync_interval, flags, present_parameters);
 
     if (present_parameters)
-        FIXME("Ignored present parameters %p.\n", present_parameters);
+    {
+        if (present_parameters->pScrollRect || present_parameters->pScrollOffset)
+            FIXME("Ignoring scroll rectangle %p, offset %p.\n",
+                    present_parameters->pScrollRect, present_parameters->pScrollOffset);
+        if (present_parameters->DirtyRectsCount && !(flags & DXGI_PRESENT_TEST))
+            d3d11_swapchain_merge_dirty_rects(swapchain, present_parameters);
+    }
 
     return d3d11_swapchain_present(swapchain, sync_interval, flags);
 }
@@ -1041,6 +1111,21 @@ static HRESULT d3d11_swapchain_create_d3d11_textures(struct d3d11_swapchain *swa
 
     IWineDXGIDeviceParent_Release(dxgi_device_parent);
     return hr;
+}
+
+BOOL d3d11_swapchain_set_composition_window(IDXGISwapChain1 *iface, HWND window,
+        DXGI_ALPHA_MODE alpha_mode, DXGI_SWAP_EFFECT swap_effect)
+{
+    struct d3d11_swapchain *swapchain;
+
+    if (iface->lpVtbl != (const IDXGISwapChain1Vtbl *)&d3d11_swapchain_vtbl)
+        return FALSE;
+
+    swapchain = d3d11_swapchain_from_IDXGISwapChain4((IDXGISwapChain4 *)iface);
+    swapchain->composition_window = window;
+    swapchain->alpha_mode = alpha_mode;
+    swapchain->swap_effect = swap_effect;
+    return TRUE;
 }
 
 HRESULT d3d11_swapchain_init(struct d3d11_swapchain *swapchain, struct dxgi_device *device,
