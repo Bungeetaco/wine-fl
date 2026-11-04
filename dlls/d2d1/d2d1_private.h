@@ -170,6 +170,12 @@ struct d2d_indexed_objects
     size_t count;
 };
 
+struct d2d_stream_buffer
+{
+    ID3D11Buffer *buffer;
+    unsigned int offset;
+};
+
 struct d2d_device_context
 {
     ID2D1DeviceContext6 ID2D1DeviceContext6_iface;
@@ -227,6 +233,9 @@ struct d2d_device_context
     BOOL in_draw;
     DWORD d3d_state_bound_thread;
     ID3DDeviceContextState *saved_d3d_state;
+
+    /* Streaming vertex and index buffers, see d2d_stream_buffer_write(). */
+    struct d2d_stream_buffer stream_vb, stream_ib;
 };
 
 HRESULT d2d_d3d_create_render_target(struct d2d_device *device, IDXGISurface *surface, IUnknown *outer_unknown,

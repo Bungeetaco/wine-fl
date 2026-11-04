@@ -11844,6 +11844,111 @@ static void test_d3d_state(BOOL d3d11)
     release_test_context(&ctx);
 }
 
+static ID2D1PathGeometry *create_disc(ID2D1Factory *factory, unsigned int count, float radius)
+{
+    ID2D1GeometrySink *sink;
+    ID2D1PathGeometry *path;
+    D2D1_POINT_2F point;
+    unsigned int i;
+    HRESULT hr;
+
+    hr = ID2D1Factory_CreatePathGeometry(factory, &path);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    hr = ID2D1PathGeometry_Open(path, &sink);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    set_point(&point, radius, 0.0f);
+    ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_FILLED);
+    for (i = 1; i < count; ++i)
+    {
+        set_point(&point, radius * cosf(2.0f * M_PI * i / count), radius * sinf(2.0f * M_PI * i / count));
+        ID2D1GeometrySink_AddLine(sink, point);
+    }
+    ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_CLOSED);
+    hr = ID2D1GeometrySink_Close(sink);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    ID2D1GeometrySink_Release(sink);
+
+    return path;
+}
+
+/* Many draws of large geometries in one frame, more vertex and index data
+ * than any reasonable streaming buffer holds, and a geometry too large for
+ * it: every primitive must still be drawn from its own data. The discs have
+ * different radii and vertex counts, so drawing one from another's vertices
+ * or indices shows. */
+static void test_large_geometry_stream(BOOL d3d11)
+{
+    static const DWORD colours[] = {0xffff0000, 0xff00ff00, 0xff0000ff, 0xffffff00, 0xff00ffff, 0xffff00ff, 0xff800000};
+    ID2D1PathGeometry *discs[7], *big_disc;
+    struct d2d1_test_context ctx;
+    D2D1_MATRIX_3X2_F matrix;
+    ID2D1SolidColorBrush *brush;
+    struct resource_readback rb;
+    unsigned int i, x, y, r;
+    D2D1_COLOR_F colour;
+    ID2D1RenderTarget *rt;
+    DWORD c, expected;
+    HRESULT hr;
+
+    if (!init_test_context(&ctx, d3d11))
+        return;
+    rt = ctx.rt;
+    ID2D1RenderTarget_SetDpi(rt, 96.0f, 96.0f);
+    ID2D1RenderTarget_SetAntialiasMode(rt, D2D1_ANTIALIAS_MODE_ALIASED);
+
+    for (i = 0; i < ARRAY_SIZE(discs); ++i)
+        discs[i] = create_disc(ctx.factory, 2500 + 150 * i, 6.0f + 2.0f * i);
+    big_disc = create_disc(ctx.factory, 60000, 17.0f);
+
+    set_color(&colour, 0.0f, 0.0f, 0.0f, 1.0f);
+    hr = ID2D1RenderTarget_CreateSolidColorBrush(rt, &colour, NULL, &brush);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+
+    ID2D1RenderTarget_BeginDraw(rt);
+    set_color(&colour, 1.0f, 1.0f, 1.0f, 1.0f);
+    ID2D1RenderTarget_Clear(rt, &colour);
+    /* 15 x 11 discs on a 40 pixel grid, the last cell takes the large disc. */
+    for (i = 0; i < 15 * 11; ++i)
+    {
+        x = 20 + 40 * (i % 15);
+        y = 20 + 40 * (i / 15);
+        c = colours[i % ARRAY_SIZE(colours)];
+        set_color(&colour, ((c >> 16) & 0xff) / 255.0f, ((c >> 8) & 0xff) / 255.0f, (c & 0xff) / 255.0f, 1.0f);
+        ID2D1SolidColorBrush_SetColor(brush, &colour);
+        set_matrix_identity(&matrix);
+        translate_matrix(&matrix, x, y);
+        ID2D1RenderTarget_SetTransform(rt, &matrix);
+        ID2D1RenderTarget_FillGeometry(rt, (ID2D1Geometry *)(i == 15 * 11 - 1 ? big_disc
+                : discs[i % ARRAY_SIZE(discs)]), (ID2D1Brush *)brush, NULL);
+    }
+    hr = ID2D1RenderTarget_EndDraw(rt, NULL, NULL);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+
+    get_surface_readback(&ctx, &rb);
+    for (i = 0; i < 15 * 11; ++i)
+    {
+        x = 20 + 40 * (i % 15);
+        y = 20 + 40 * (i / 15);
+        r = i == 15 * 11 - 1 ? 17 : 6 + 2 * (i % ARRAY_SIZE(discs));
+        expected = colours[i % ARRAY_SIZE(colours)];
+        c = get_readback_colour(&rb, x, y);
+        ok(compare_colour(c, expected, 1), "Disc %u: got unexpected colour 0x%08lx, expected 0x%08lx.\n",
+                i, c, expected);
+        c = get_readback_colour(&rb, x + r - 2, y);
+        ok(compare_colour(c, expected, 1), "Disc %u: got unexpected colour 0x%08lx, expected 0x%08lx.\n",
+                i, c, expected);
+        c = get_readback_colour(&rb, x, y + r + 1);
+        ok(compare_colour(c, 0xffffffff, 1), "Disc %u: got unexpected colour 0x%08lx outside.\n", i, c);
+    }
+    release_resource_readback(&rb);
+
+    ID2D1SolidColorBrush_Release(brush);
+    ID2D1PathGeometry_Release(big_disc);
+    for (i = 0; i < ARRAY_SIZE(discs); ++i)
+        ID2D1PathGeometry_Release(discs[i]);
+    release_test_context(&ctx);
+}
+
 static DWORD WINAPI mt_factory_test_thread_func(void *param)
 {
     ID2D1Multithread *multithread = param;
@@ -18551,6 +18656,7 @@ START_TEST(d2d1)
     queue_d3d10_test(test_geometry_group);
     queue_test(test_mt_factory);
     queue_d3d1x_test(test_d3d_state, TRUE);
+    queue_test(test_large_geometry_stream);
     queue_d3d10_test(test_effect_register);
     queue_test(test_effect_context);
     queue_d3d10_test(test_effect_properties);
