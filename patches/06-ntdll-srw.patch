@@ -1,0 +1,19 @@
+ntdll: skip the wake-up when releasing an uncontended shared SRW lock.
+Applies to Wine 11.19. LGPL-2.1-or-later.
+
+diff --git a/dlls/ntdll/sync.c b/dlls/ntdll/sync.c
+index ca6dd4a..b263aec 100644
+--- a/dlls/ntdll/sync.c
++++ b/dlls/ntdll/sync.c
+@@ -629,7 +629,10 @@ void WINAPI RtlReleaseSRWLockShared( RTL_SRWLOCK *lock )
+         --new.s.owners;
+     } while (InterlockedCompareExchange( u.l, new.l, old.l ) != old.l);
+ 
+-    if (!new.s.owners)
++    /* Only exclusive waiters wait on "owners", and each one registers itself in
++     * exclusive_waiters before waiting, so with none registered there is nobody to
++     * wake. Skipping the wake keeps uncontended shared locking cheap. */
++    if (!new.s.owners && new.s.exclusive_waiters)
+         RtlWakeAddressSingle( &u.s->owners );
+ }
+ 

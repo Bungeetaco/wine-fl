@@ -28,6 +28,20 @@ Signed tags named `fl-studio-11.19-N` mark tested states of the branch.
 | server, win32u: Keep a top-level surface from flushing over child windows of other processes | WebView2 windows (FL Cloud, Splice) flashing on hover.                                                                                                                |
 | dwrite: Treat missing text from the source as the end of the text                            | A crash in apps whose text source returns no text one character early (Mastering The Mix Installer Manager).                                                          |
 | wbemprox: Add MSFT_NetAdapter                                                                | wyDay TurboActivate failing with "Enable the network adapters" (error 28).                                                                                            |
+| d2d1: Fix stroked joins and curves                                                           | Stray spikes and slabs on stroked Direct2D paths, such as the spectrum line in Mastering The Mix RESO.                                                                |
+
+## Patch files
+
+`patches/` holds the same fixes as plain diffs for applying to a stock Wine 11.19
+source tree without git. Apply them in this order from the top of the tree:
+
+```sh
+patch -p1 < patches/audion-flicker-fix.patch
+for p in patches/[01]*.patch; do patch -p1 < "$p"; done
+```
+
+Three commits on the branch have no file here: the crypt32 fix (upstream in Wine
+after 11.19), the gdi32 DeleteObject protection, and the win32u user-lock fix.
 
 ## Building
 

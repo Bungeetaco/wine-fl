@@ -1,0 +1,696 @@
+diff --git a/dlls/d2d1/d2d1_private.h b/dlls/d2d1/d2d1_private.h
+index bc4f825..8055b5f 100644
+--- a/dlls/d2d1/d2d1_private.h
++++ b/dlls/d2d1/d2d1_private.h
+@@ -139,6 +139,9 @@ struct d2d_vs_cb
+     } transform_geometry;
+     struct d2d_vec4 transform_rtx;
+     struct d2d_vec4 transform_rty;
++    /* x: miter limit, in half stroke widths; y: non-zero to bevel a join past it instead
++     * of clamping it. Only the outline shader reads these. */
++    struct d2d_vec4 stroke_join;
+ };
+ 
+ struct d2d_device_context_ops
+diff --git a/dlls/d2d1/device.c b/dlls/d2d1/device.c
+index e5741c6..bb97401 100644
+--- a/dlls/d2d1/device.c
++++ b/dlls/d2d1/device.c
+@@ -991,8 +991,39 @@ static HRESULT d2d_device_context_update_ps_cb(struct d2d_device_context *contex
+     return hr;
+ }
+ 
++static void d2d_stroke_join_constants(const struct d2d_stroke_style *style, struct d2d_vec4 *join)
++{
++    /* Without a stroke style, joins are mitered with a miter limit of 10, the
++     * defaults of D2D1_STROKE_STYLE_PROPERTIES. A miter limit below 1 counts as 1. */
++    D2D1_LINE_JOIN line_join = style ? style->desc.lineJoin : D2D1_LINE_JOIN_MITER;
++    float miter_limit = style ? max(style->desc.miterLimit, 1.0f) : 10.0f;
++
++    join->z = join->w = 0.0f;
++    switch (line_join)
++    {
++        case D2D1_LINE_JOIN_MITER_OR_BEVEL:
++            join->x = miter_limit;
++            join->y = 1.0f;
++            break;
++        case D2D1_LINE_JOIN_BEVEL:
++            join->x = 1.0f;
++            join->y = 1.0f;
++            break;
++        case D2D1_LINE_JOIN_ROUND:
++            /* Not drawn round yet; clamping at 1 keeps the join within the round
++             * join's extent. */
++            join->x = 1.0f;
++            join->y = 0.0f;
++            break;
++        default:
++            join->x = miter_limit;
++            join->y = 0.0f;
++            break;
++    }
++}
++
+ static HRESULT d2d_device_context_update_vs_cb(struct d2d_device_context *context,
+-        const D2D_MATRIX_3X2_F *geometry_transform, float stroke_width)
++        const D2D_MATRIX_3X2_F *geometry_transform, float stroke_width, const struct d2d_stroke_style *stroke_style)
+ {
+     D3D11_MAPPED_SUBRESOURCE map_desc;
+     ID3D11DeviceContext *d3d_context;
+@@ -1035,6 +1066,8 @@ static HRESULT d2d_device_context_update_vs_cb(struct d2d_device_context *contex
+     cb_data->transform_rty.z = w->_32 * tmp_y;
+     cb_data->transform_rty.w = -2.0f / context->pixel_size.height;
+ 
++    d2d_stroke_join_constants(stroke_style, &cb_data->stroke_join);
++
+     ID3D11DeviceContext_Unmap(d3d_context, (ID3D11Resource *)context->vs_cb, 0);
+     ID3D11DeviceContext_Release(d3d_context);
+ 
+@@ -1042,11 +1075,12 @@ static HRESULT d2d_device_context_update_vs_cb(struct d2d_device_context *contex
+ }
+ 
+ static void d2d_device_context_draw_geometry(struct d2d_device_context *render_target,
+-        const struct d2d_geometry *geometry, struct d2d_brush *brush, float stroke_width)
++        const struct d2d_geometry *geometry, struct d2d_brush *brush, float stroke_width,
++        const struct d2d_stroke_style *stroke_style)
+ {
+     HRESULT hr;
+ 
+-    if (FAILED(hr = d2d_device_context_update_vs_cb(render_target, &geometry->transform, stroke_width)))
++    if (FAILED(hr = d2d_device_context_update_vs_cb(render_target, &geometry->transform, stroke_width, stroke_style)))
+     {
+         WARN("Failed to update vs constant buffer, hr %#lx.\n", hr);
+         return;
+@@ -1109,16 +1143,19 @@ static void STDMETHODCALLTYPE d2d_device_context_DrawGeometry(ID2D1DeviceContext
+         return;
+     }
+ 
+-    if (stroke_style)
+-        FIXME("Ignoring stroke style %p.\n", stroke_style);
+-
+     if (stroke_style_impl)
+     {
++        if (stroke_style_impl->desc.dashStyle != D2D1_DASH_STYLE_SOLID
++                || stroke_style_impl->desc.startCap != D2D1_CAP_STYLE_FLAT
++                || stroke_style_impl->desc.endCap != D2D1_CAP_STYLE_FLAT)
++            FIXME("Ignoring dashes and caps of stroke style %p.\n", stroke_style);
++        if (stroke_style_impl->desc.lineJoin == D2D1_LINE_JOIN_ROUND)
++            FIXME("Drawing round joins of stroke style %p as clamped miters.\n", stroke_style);
+         if (stroke_style_impl->desc.transformType == D2D1_STROKE_TRANSFORM_TYPE_FIXED)
+             stroke_width /= context->drawing_state.transform.m11;
+     }
+ 
+-    d2d_device_context_draw_geometry(context, geometry_impl, brush_impl, stroke_width);
++    d2d_device_context_draw_geometry(context, geometry_impl, brush_impl, stroke_width, stroke_style_impl);
+ }
+ 
+ static void d2d_device_context_fill_geometry(struct d2d_device_context *render_target,
+@@ -1126,7 +1163,7 @@ static void d2d_device_context_fill_geometry(struct d2d_device_context *render_t
+ {
+     HRESULT hr;
+ 
+-    if (FAILED(hr = d2d_device_context_update_vs_cb(render_target, &geometry->transform, 0.0f)))
++    if (FAILED(hr = d2d_device_context_update_vs_cb(render_target, &geometry->transform, 0.0f, NULL)))
+     {
+         WARN("Failed to update vs constant buffer, hr %#lx.\n", hr);
+         return;
+@@ -2073,6 +2110,7 @@ static void STDMETHODCALLTYPE d2d_device_context_Clear(ID2D1DeviceContext6 *ifac
+     vs_cb_data->transform_rty.y = 1.0f;
+     vs_cb_data->transform_rty.z = 1.0f;
+     vs_cb_data->transform_rty.w = -1.0f;
++    d2d_stroke_join_constants(NULL, &vs_cb_data->stroke_join);
+ 
+     ID3D11DeviceContext_Unmap(d3d_context, (ID3D11Resource *)context->vs_cb, 0);
+ 
+@@ -3832,6 +3870,7 @@ static const char shape_vs_code_outline[] =
+     "float stroke_width;\n"
+     "float4 transform_rtx;\n"
+     "float4 transform_rty;\n"
++    "float4 stroke_join;\n"
+     "\n"
+     "struct output\n"
+     "{\n"
+@@ -3868,6 +3907,14 @@ static const char shape_vs_code_outline[] =
+     "    l = -dot(v_p, q_next) / (1.0f + dot(q_prev, q_next));\n"
+     "    q_i = l * q_prev + v_p;\n"
+     "\n"
++    "    /* |q⃑ᵢ| is the miter length in half stroke widths; it is 1 for vertices on\n"
++    "     * the stroke's edge and only exceeds it at a miter tip. Past the miter\n"
++    "     * limit, either clamp the tip to the limit along the miter, or move it to\n"
++    "     * the bevel between the two edges, at 1 / |q⃑ᵢ|. */\n"
++    "    l = length(q_i);\n"
++    "    if (l > stroke_join.x)\n"
++    "        q_i *= stroke_join.y != 0.0f ? 1.0f / (l * l) : stroke_join.x / l;\n"
++    "\n"
+     "    o.b = float4(0.0, 0.0, 0.0, 0.0);\n"
+     "\n"
+     "    o.p = mul(float3(position, 1.0f), transform_geometry) + stroke_width * 0.5f * q_i;\n"
+diff --git a/dlls/d2d1/geometry.c b/dlls/d2d1/geometry.c
+index 419424d..cf3b544 100644
+--- a/dlls/d2d1/geometry.c
++++ b/dlls/d2d1/geometry.c
+@@ -1057,11 +1057,26 @@ static BOOL d2d_figure_add_original_bezier_controls(struct d2d_figure *figure, s
+     return TRUE;
+ }
+ 
++/* Point and derivative of the cubic Bézier p[0..3] at t. */
++static void d2d_cubic_bezier_eval(const D2D1_POINT_2F *p, float t, D2D1_POINT_2F *point, D2D1_POINT_2F *tangent)
++{
++    float s = 1.0f - t;
++
++    point->x = s * s * s * p[0].x + 3.0f * s * s * t * p[1].x + 3.0f * s * t * t * p[2].x + t * t * t * p[3].x;
++    point->y = s * s * s * p[0].y + 3.0f * s * s * t * p[1].y + 3.0f * s * t * t * p[2].y + t * t * t * p[3].y;
++    tangent->x = 3.0f * (s * s * (p[1].x - p[0].x) + 2.0f * s * t * (p[2].x - p[1].x) + t * t * (p[3].x - p[2].x));
++    tangent->y = 3.0f * (s * s * (p[1].y - p[0].y) + 2.0f * s * t * (p[2].y - p[1].y) + t * t * (p[3].y - p[2].y));
++}
++
+ static bool d2d_figure_add_beziers(struct d2d_figure *figure, const D2D1_BEZIER_SEGMENT *beziers,
+         UINT32 count)
+ {
+-    D2D1_POINT_2F p;
+-    unsigned int i;
++    /* Largest distance, in geometry units, between a cubic and the quadratics that
++     * stand in for it. */
++    static const float tolerance = 0.1f;
++    D2D1_POINT_2F p[4], p0, p1, t0, t1, q, d;
++    unsigned int i, j, n;
++    float t, dt, e;
+ 
+     for (i = 0; i < count; ++i)
+     {
+@@ -1073,23 +1088,55 @@ static bool d2d_figure_add_beziers(struct d2d_figure *figure, const D2D1_BEZIER_
+             return false;
+         }
+ 
+-        /* FIXME: This tries to approximate a cubic Bézier with a quadratic one. */
+-        p.x = (beziers[i].point1.x + beziers[i].point2.x) * 0.75f;
+-        p.y = (beziers[i].point1.y + beziers[i].point2.y) * 0.75f;
+-        p.x -= (figure->vertices[figure->vertex_count - 1].x + beziers[i].point3.x) * 0.25f;
+-        p.y -= (figure->vertices[figure->vertex_count - 1].y + beziers[i].point3.y) * 0.25f;
+-        figure->vertex_types[figure->vertex_count - 1] = D2D_VERTEX_TYPE_BEZIER;
++        p[0] = figure->vertices[figure->vertex_count - 1];
++        p[1] = beziers[i].point1;
++        p[2] = beziers[i].point2;
++        p[3] = beziers[i].point3;
++
++        /* Each piece of the cubic is drawn as one quadratic, with the control point
++         * (3(c₁ + c₂) - (p₀ + p₃)) / 4 of the piece's control points c. That is
++         * off by at most √3/36 · |p₃ - 3p₂ + 3p₁ - p₀|, and splitting the cubic into
++         * n pieces divides this by n³. */
++        d.x = p[3].x - 3.0f * p[2].x + 3.0f * p[1].x - p[0].x;
++        d.y = p[3].y - 3.0f * p[2].y + 3.0f * p[1].y - p[0].y;
++        e = sqrtf(3.0f) / 36.0f * sqrtf(d.x * d.x + d.y * d.y);
++        n = min(max(ceilf(cbrtf(e / tolerance)), 1.0f), 64.0f);
++
++        dt = 1.0f / n;
++        d2d_cubic_bezier_eval(p, 0.0f, &p0, &t0);
++        for (j = 0; j < n; ++j)
++        {
++            t = (j + 1) * dt;
++            if (j + 1 == n)
++            {
++                p1 = p[3];
++                d2d_cubic_bezier_eval(p, 1.0f, &q, &t1);
++            }
++            else
++            {
++                d2d_cubic_bezier_eval(p, t, &p1, &t1);
++            }
+ 
+-        d2d_rect_get_bezier_bounds(&bezier_bounds, &figure->vertices[figure->vertex_count - 1],
+-                &p, &beziers[i].point3);
++            /* The piece's cubic control points are p0 + t0·dt/3 and p1 - t1·dt/3. */
++            q.x = 0.75f * (p0.x + p1.x + (t0.x - t1.x) * dt / 3.0f) - 0.25f * (p0.x + p1.x);
++            q.y = 0.75f * (p0.y + p1.y + (t0.y - t1.y) * dt / 3.0f) - 0.25f * (p0.y + p1.y);
+ 
+-        if (!d2d_figure_add_bezier_controls(figure, 1, &p))
+-            return false;
++            /* Pieces after the first are split segments of the same cubic, so that
++             * the figure still has a single segment for it. */
++            figure->vertex_types[figure->vertex_count - 1] = j ? D2D_VERTEX_TYPE_SPLIT_BEZIER : D2D_VERTEX_TYPE_BEZIER;
+ 
+-        if (!d2d_figure_add_vertex(figure, beziers[i].point3))
+-            return false;
++            d2d_rect_get_bezier_bounds(&bezier_bounds, &p0, &q, &p1);
+ 
+-        d2d_rect_union(&figure->bounds, &bezier_bounds);
++            if (!d2d_figure_add_bezier_controls(figure, 1, &q))
++                return false;
++
++            if (!d2d_figure_add_vertex(figure, p1))
++                return false;
++
++            d2d_rect_union(&figure->bounds, &bezier_bounds);
++            p0 = p1;
++            t0 = t1;
++        }
+     }
+ 
+     return true;
+@@ -2987,6 +3034,13 @@ static BOOL d2d_geometry_outline_add_join(struct d2d_geometry *geometry,
+     ccw = d2d_point_ccw(&origin, prev, next);
+     if (ccw == 0.0f)
+     {
++        /* A straight continuation needs no join; smooth curves made of short
++         * pieces have one at every piece, and anything drawn here would stick out
++         * along the tangent where the curve bends away. */
++        if (d2d_point_dot(prev, next) < 0.0f)
++            return TRUE;
++
++        /* The path turns back on itself. */
+         d2d_outline_vertex_set(&v[0], p0->x, p0->y, -prev->x, -prev->y, -prev->x, -prev->y);
+         d2d_outline_vertex_set(&v[1], p0->x, p0->y,  prev->x,  prev->y,  prev->x,  prev->y);
+         d2d_outline_vertex_set(&v[2], p0->x + 25.0f * -prev->x, p0->y + 25.0f * -prev->y,
+@@ -2994,24 +3048,38 @@ static BOOL d2d_geometry_outline_add_join(struct d2d_geometry *geometry,
+         d2d_outline_vertex_set(&v[3], p0->x + 25.0f * -prev->x, p0->y + 25.0f * -prev->y,
+                 -prev->x, -prev->y, -prev->x, -prev->y);
+     }
++    /* v[1] and v[3] are the outer edges of the two segments at P₀, v[2] is the outer
++     * miter tip between them (the vertex shader clamps or bevels it at the miter
++     * limit), and v[0] is the inner edge of the previous segment. Using the inner
++     * miter intersection instead would reach as far behind the corner as the tip
++     * reaches past it. */
+     else if (ccw < 0.0f)
+     {
+-        d2d_outline_vertex_set(&v[0], p0->x, p0->y,  next->x,  next->y, -prev->x, -prev->y);
++        d2d_outline_vertex_set(&v[0], p0->x, p0->y, -prev->x, -prev->y, -prev->x, -prev->y);
+         d2d_outline_vertex_set(&v[1], p0->x, p0->y, -next->x, -next->y, -next->x, -next->y);
+         d2d_outline_vertex_set(&v[2], p0->x, p0->y, -next->x, -next->y,  prev->x,  prev->y);
+         d2d_outline_vertex_set(&v[3], p0->x, p0->y,  prev->x,  prev->y,  prev->x,  prev->y);
+     }
+     else
+     {
+-        d2d_outline_vertex_set(&v[0], p0->x, p0->y,  prev->x,  prev->y, -next->x, -next->y);
++        d2d_outline_vertex_set(&v[0], p0->x, p0->y,  prev->x,  prev->y,  prev->x,  prev->y);
+         d2d_outline_vertex_set(&v[1], p0->x, p0->y, -prev->x, -prev->y, -prev->x, -prev->y);
+         d2d_outline_vertex_set(&v[2], p0->x, p0->y, -prev->x, -prev->y,  next->x,  next->y);
+         d2d_outline_vertex_set(&v[3], p0->x, p0->y,  next->x,  next->y,  next->x,  next->y);
+     }
+     geometry->outline.vertex_count += 4;
+ 
+-    d2d_face_set(&f[0], base_idx + 1, base_idx + 0, base_idx + 2);
+-    d2d_face_set(&f[1], base_idx + 2, base_idx + 0, base_idx + 3);
++    if (ccw == 0.0f)
++    {
++        d2d_face_set(&f[0], base_idx + 1, base_idx + 0, base_idx + 2);
++        d2d_face_set(&f[1], base_idx + 2, base_idx + 0, base_idx + 3);
++    }
++    else
++    {
++        /* The miter between the outer edges, and the bevel that closes the corner. */
++        d2d_face_set(&f[0], base_idx + 1, base_idx + 2, base_idx + 3);
++        d2d_face_set(&f[1], base_idx + 1, base_idx + 3, base_idx + 0);
++    }
+     geometry->outline.face_count += 2;
+ 
+     return TRUE;
+@@ -3193,7 +3261,13 @@ static BOOL d2d_geometry_add_figure_outline(struct d2d_geometry *geometry,
+         /* In case of a CLOSED path, a join between first and last vertex is
+          * required. */
+         if (d2d_vertex_type_is_bezier(figure->vertex_types[vertex_count - 1]))
++        {
++            /* A control point on the curve's end point gives it no direction
++             * there; it then arrives from its start point. */
+             prev = &figure->bezier_controls[figure->bezier_control_count - 1];
++            if (!memcmp(prev, p0, sizeof(*p0)))
++                prev = &figure->vertices[vertex_count - 1];
++        }
+         else
+             prev = &figure->vertices[vertex_count - 1];
+     }
+@@ -3216,11 +3290,16 @@ static BOOL d2d_geometry_add_figure_outline(struct d2d_geometry *geometry,
+          * p1: next vertex. */
+         if (d2d_vertex_type_is_bezier(type))
+         {
+-            next_prev = next = &figure->bezier_controls[bezier_idx++];
++            const D2D1_POINT_2F *control = &figure->bezier_controls[bezier_idx++];
++
+             /* type BEZIER implies i + 1 < figure->vertex_count. */
+             p1 = &figure->vertices[i + 1];
++            /* A control point on an end point gives the curve no direction there;
++             * it leaves P₀ towards P₁ and arrives at P₁ from P₀. */
++            next = memcmp(control, p0, sizeof(*p0)) ? control : p1;
++            next_prev = memcmp(control, p1, sizeof(*p1)) ? control : p0;
+ 
+-            if (!d2d_geometry_outline_add_bezier_segment(geometry, p0, next, p1))
++            if (!d2d_geometry_outline_add_bezier_segment(geometry, p0, control, p1))
+             {
+                 ERR("Failed to add bezier segment.\n");
+                 return FALSE;
+@@ -3251,7 +3330,9 @@ static BOOL d2d_geometry_add_figure_outline(struct d2d_geometry *geometry,
+             d2d_point_normalise(&q_prev);
+             d2d_point_normalise(&q_next);
+ 
+-            if (!d2d_geometry_outline_add_join(geometry, &q_prev, p0, &q_next))
++            /* A zero-length segment has no direction, so there is no corner to join. */
++            if ((q_prev.x || q_prev.y) && (q_next.x || q_next.y)
++                    && !d2d_geometry_outline_add_join(geometry, &q_prev, p0, &q_next))
+             {
+                 ERR("Failed to add join.\n");
+                 return FALSE;
+@@ -3427,6 +3508,11 @@ static void STDMETHODCALLTYPE d2d_geometry_sink_AddLines(ID2D1GeometrySink *ifac
+     struct d2d_geometry *geometry = impl_from_ID2D1GeometrySink(iface);
+ 
+     TRACE("iface %p, points %p, count %u.\n", iface, points, count);
++    if (TRACE_ON(d2d))
++    {
++        for (UINT32 i = 0; i < count; ++i)
++            TRACE("  point %s.\n", debug_d2d_point_2f(&points[i]));
++    }
+ 
+     if (geometry->u.path.state != D2D_GEOMETRY_STATE_FIGURE)
+     {
+@@ -3449,6 +3535,12 @@ static void STDMETHODCALLTYPE d2d_geometry_sink_AddBeziers(ID2D1GeometrySink *if
+     struct d2d_geometry *geometry = impl_from_ID2D1GeometrySink(iface);
+ 
+     TRACE("iface %p, beziers %p, count %u.\n", iface, beziers, count);
++    if (TRACE_ON(d2d))
++    {
++        for (UINT32 i = 0; i < count; ++i)
++            TRACE("  bezier %s, %s, %s.\n", debug_d2d_point_2f(&beziers[i].point1),
++                    debug_d2d_point_2f(&beziers[i].point2), debug_d2d_point_2f(&beziers[i].point3));
++    }
+ 
+     if (geometry->u.path.state != D2D_GEOMETRY_STATE_FIGURE)
+     {
+@@ -3820,6 +3912,12 @@ static void STDMETHODCALLTYPE d2d_geometry_sink_AddQuadraticBeziers(ID2D1Geometr
+     struct d2d_geometry *geometry = impl_from_ID2D1GeometrySink(iface);
+ 
+     TRACE("iface %p, beziers %p, bezier_count %u.\n", iface, beziers, bezier_count);
++    if (TRACE_ON(d2d))
++    {
++        for (UINT32 i = 0; i < bezier_count; ++i)
++            TRACE("  quadratic bezier %s, %s.\n", debug_d2d_point_2f(&beziers[i].point1),
++                    debug_d2d_point_2f(&beziers[i].point2));
++    }
+ 
+     if (geometry->u.path.state != D2D_GEOMETRY_STATE_FIGURE)
+     {
+diff --git a/dlls/d2d1/tests/d2d1.c b/dlls/d2d1/tests/d2d1.c
+index 05a52bb..c8aba0d 100644
+--- a/dlls/d2d1/tests/d2d1.c
++++ b/dlls/d2d1/tests/d2d1.c
+@@ -7831,6 +7831,294 @@ static void test_gradient(BOOL d3d11)
+     release_test_context(&ctx);
+ }
+ 
++static D2D1_POINT_2F cubic_bezier_point(const D2D1_POINT_2F *p, float t)
++{
++    float s = 1.0f - t;
++    D2D1_POINT_2F r;
++
++    r.x = s * s * s * p[0].x + 3.0f * s * s * t * p[1].x + 3.0f * s * t * t * p[2].x + t * t * t * p[3].x;
++    r.y = s * s * s * p[0].y + 3.0f * s * s * t * p[1].y + 3.0f * s * t * t * p[2].y + t * t * t * p[3].y;
++    return r;
++}
++
++static void test_stroke_cubic_bezier(BOOL d3d11)
++{
++    /* An S-shaped curve with long, crossing handles. A single quadratic Bézier through
++     * the same end points is a poor match for it. */
++    static const D2D1_POINT_2F cubic[] = {{100.0f, 300.0f}, {500.0f, 300.0f}, {0.0f, 150.0f}, {400.0f, 150.0f}};
++    struct d2d1_test_context ctx;
++    ID2D1SolidColorBrush *brush;
++    unsigned int i, j, lit, stray;
++    struct resource_readback rb;
++    ID2D1PathGeometry *geometry;
++    D2D1_BEZIER_SEGMENT segment;
++    ID2D1GeometrySink *sink;
++    D2D1_POINT_2F q, p, c;
++    ID2D1RenderTarget *rt;
++    D2D1_COLOR_F color;
++    float d, min_d, t;
++    HRESULT hr;
++
++    if (!init_test_context(&ctx, d3d11))
++        return;
++    rt = ctx.rt;
++
++    hr = ID2D1Factory_CreatePathGeometry(ctx.factory, &geometry);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++    hr = ID2D1PathGeometry_Open(geometry, &sink);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++    ID2D1GeometrySink_BeginFigure(sink, cubic[0], D2D1_FIGURE_BEGIN_HOLLOW);
++    segment.point1 = cubic[1];
++    segment.point2 = cubic[2];
++    segment.point3 = cubic[3];
++    ID2D1GeometrySink_AddBezier(sink, &segment);
++    ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_OPEN);
++    hr = ID2D1GeometrySink_Close(sink);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++    ID2D1GeometrySink_Release(sink);
++
++    set_color(&color, 1.0f, 1.0f, 1.0f, 1.0f);
++    hr = ID2D1RenderTarget_CreateSolidColorBrush(rt, &color, NULL, &brush);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++    ID2D1RenderTarget_SetAntialiasMode(rt, D2D1_ANTIALIAS_MODE_ALIASED);
++
++    ID2D1RenderTarget_BeginDraw(rt);
++    set_color(&color, 0.0f, 0.0f, 0.0f, 1.0f);
++    ID2D1RenderTarget_Clear(rt, &color);
++    ID2D1RenderTarget_DrawGeometry(rt, (ID2D1Geometry *)geometry, (ID2D1Brush *)brush, 4.0f, NULL);
++    hr = ID2D1RenderTarget_EndDraw(rt, NULL, NULL);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++
++    get_surface_readback(&ctx, &rb);
++
++    /* The stroke follows the curve. */
++    for (i = 1, lit = 0; i < 20; ++i)
++    {
++        p = cubic_bezier_point(cubic, i / 20.0f);
++        if ((get_readback_colour(&rb, p.x, p.y) & 0x00ffffff) != 0x000000)
++            ++lit;
++    }
++    ok(lit == 19, "Got %u of 19 points along the curve drawn.\n", lit);
++
++    /* ...and nothing is drawn along the single quadratic approximation, away from it. */
++    q.x = 0.75f * (cubic[1].x + cubic[2].x) - 0.25f * (cubic[0].x + cubic[3].x);
++    q.y = 0.75f * (cubic[1].y + cubic[2].y) - 0.25f * (cubic[0].y + cubic[3].y);
++    for (i = 1, stray = 0; i < 100; ++i)
++    {
++        t = i / 100.0f;
++        p.x = (1.0f - t) * (1.0f - t) * cubic[0].x + 2.0f * t * (1.0f - t) * q.x + t * t * cubic[3].x;
++        p.y = (1.0f - t) * (1.0f - t) * cubic[0].y + 2.0f * t * (1.0f - t) * q.y + t * t * cubic[3].y;
++        for (j = 0, min_d = FLT_MAX; j <= 1000; ++j)
++        {
++            c = cubic_bezier_point(cubic, j / 1000.0f);
++            d = sqrtf((c.x - p.x) * (c.x - p.x) + (c.y - p.y) * (c.y - p.y));
++            min_d = min(min_d, d);
++        }
++        if (min_d > 6.0f && (get_readback_colour(&rb, p.x, p.y) & 0x00ffffff) != 0x000000)
++            ++stray;
++    }
++    ok(!stray, "Got %u points drawn off the curve.\n", stray);
++
++    release_resource_readback(&rb);
++    ID2D1SolidColorBrush_Release(brush);
++    ID2D1PathGeometry_Release(geometry);
++    release_test_context(&ctx);
++}
++
++static unsigned int count_lit_pixels(struct resource_readback *rb, const RECT *r)
++{
++    unsigned int x, y, count = 0;
++
++    for (y = r->top; y < r->bottom; ++y)
++    {
++        for (x = r->left; x < r->right; ++x)
++        {
++            if ((get_readback_colour(rb, x, y) & 0x00ffffff) != 0x000000)
++                ++count;
++        }
++    }
++    return count;
++}
++
++static void test_stroke_line_join(BOOL d3d11)
++{
++    static const struct
++    {
++        BOOL use_style;
++        D2D1_LINE_JOIN join;
++        float miter_limit;
++        BOOL tip;
++    }
++    tests[] =
++    {
++        /* The corner turns back by about 3 degrees, so its full miter reaches about 40
++         * half-widths (80 pixels) past the corner. */
++        {TRUE,  D2D1_LINE_JOIN_MITER,           100.0f, TRUE},
++        {TRUE,  D2D1_LINE_JOIN_MITER,             2.0f, FALSE},
++        {TRUE,  D2D1_LINE_JOIN_MITER_OR_BEVEL,    2.0f, FALSE},
++        {TRUE,  D2D1_LINE_JOIN_MITER_OR_BEVEL,  100.0f, TRUE},
++        {TRUE,  D2D1_LINE_JOIN_BEVEL,           100.0f, FALSE},
++        {TRUE,  D2D1_LINE_JOIN_ROUND,           100.0f, FALSE},
++        /* No stroke style: a mitered join with a miter limit of 10. */
++        {FALSE, D2D1_LINE_JOIN_MITER,            10.0f, FALSE},
++    };
++    static const RECT body = {200, 230, 220, 255}, beyond = {330, 220, 350, 260};
++    D2D1_STROKE_STYLE_PROPERTIES desc;
++    struct d2d1_test_context ctx;
++    ID2D1StrokeStyle *style;
++    ID2D1SolidColorBrush *brush;
++    struct resource_readback rb;
++    ID2D1PathGeometry *geometry;
++    ID2D1GeometrySink *sink;
++    ID2D1RenderTarget *rt;
++    D2D1_COLOR_F color;
++    D2D1_POINT_2F point;
++    unsigned int i, n;
++    HRESULT hr;
++
++    if (!init_test_context(&ctx, d3d11))
++        return;
++    rt = ctx.rt;
++
++    hr = ID2D1Factory_CreatePathGeometry(ctx.factory, &geometry);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++    hr = ID2D1PathGeometry_Open(geometry, &sink);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++    set_point(&point, 100.0f, 240.0f);
++    ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_HOLLOW);
++    set_point(&point, 300.0f, 240.0f);
++    ID2D1GeometrySink_AddLine(sink, point);
++    set_point(&point, 100.0f, 250.0f);
++    ID2D1GeometrySink_AddLine(sink, point);
++    ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_OPEN);
++    hr = ID2D1GeometrySink_Close(sink);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++    ID2D1GeometrySink_Release(sink);
++
++    set_color(&color, 1.0f, 1.0f, 1.0f, 1.0f);
++    hr = ID2D1RenderTarget_CreateSolidColorBrush(rt, &color, NULL, &brush);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++    ID2D1RenderTarget_SetAntialiasMode(rt, D2D1_ANTIALIAS_MODE_ALIASED);
++
++    for (i = 0; i < ARRAY_SIZE(tests); ++i)
++    {
++        winetest_push_context("Test %u", i);
++
++        style = NULL;
++        if (tests[i].use_style)
++        {
++            desc.startCap = D2D1_CAP_STYLE_FLAT;
++            desc.endCap = D2D1_CAP_STYLE_FLAT;
++            desc.dashCap = D2D1_CAP_STYLE_FLAT;
++            desc.lineJoin = tests[i].join;
++            desc.miterLimit = tests[i].miter_limit;
++            desc.dashStyle = D2D1_DASH_STYLE_SOLID;
++            desc.dashOffset = 0.0f;
++            hr = ID2D1Factory_CreateStrokeStyle(ctx.factory, &desc, NULL, 0, &style);
++            ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++        }
++
++        ID2D1RenderTarget_BeginDraw(rt);
++        set_color(&color, 0.0f, 0.0f, 0.0f, 1.0f);
++        ID2D1RenderTarget_Clear(rt, &color);
++        ID2D1RenderTarget_DrawGeometry(rt, (ID2D1Geometry *)geometry, (ID2D1Brush *)brush, 4.0f, style);
++        hr = ID2D1RenderTarget_EndDraw(rt, NULL, NULL);
++        ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++
++        get_surface_readback(&ctx, &rb);
++        ok(count_lit_pixels(&rb, &body), "The stroke was not drawn.\n");
++        n = count_lit_pixels(&rb, &beyond);
++        if (tests[i].tip)
++            ok(n, "Expected the miter tip to be drawn.\n");
++        else
++            ok(!n, "Got %u pixels past the miter limit.\n", n);
++        release_resource_readback(&rb);
++
++        if (style)
++            ID2D1StrokeStyle_Release(style);
++        winetest_pop_context();
++    }
++
++    ID2D1PathGeometry_Release(geometry);
++
++    /* Two short collinear segments, then a turn. The join between the collinear
++     * segments needs no geometry at all: nothing may be drawn straight ahead of it,
++     * past the turn. */
++    hr = ID2D1Factory_CreatePathGeometry(ctx.factory, &geometry);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++    hr = ID2D1PathGeometry_Open(geometry, &sink);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++    set_point(&point, 100.0f, 240.0f);
++    ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_HOLLOW);
++    set_point(&point, 110.0f, 240.0f);
++    ID2D1GeometrySink_AddLine(sink, point);
++    set_point(&point, 120.0f, 240.0f);
++    ID2D1GeometrySink_AddLine(sink, point);
++    set_point(&point, 130.0f, 280.0f);
++    ID2D1GeometrySink_AddLine(sink, point);
++    ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_OPEN);
++    hr = ID2D1GeometrySink_Close(sink);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++    ID2D1GeometrySink_Release(sink);
++
++    ID2D1RenderTarget_BeginDraw(rt);
++    set_color(&color, 0.0f, 0.0f, 0.0f, 1.0f);
++    ID2D1RenderTarget_Clear(rt, &color);
++    ID2D1RenderTarget_DrawGeometry(rt, (ID2D1Geometry *)geometry, (ID2D1Brush *)brush, 4.0f, NULL);
++    hr = ID2D1RenderTarget_EndDraw(rt, NULL, NULL);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++    get_surface_readback(&ctx, &rb);
++    {
++        static const RECT straight = {102, 236, 118, 244}, ahead = {128, 230, 150, 246};
++
++        ok(count_lit_pixels(&rb, &straight), "The stroke was not drawn.\n");
++        n = count_lit_pixels(&rb, &ahead);
++        ok(!n, "Got %u pixels ahead of a collinear join.\n", n);
++    }
++    release_resource_readback(&rb);
++    ID2D1PathGeometry_Release(geometry);
++
++    /* A quadratic whose control point is its start point leaves it towards its end
++     * point; the join may not treat it as having no direction. */
++    hr = ID2D1Factory_CreatePathGeometry(ctx.factory, &geometry);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++    hr = ID2D1PathGeometry_Open(geometry, &sink);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++    set_point(&point, 100.0f, 300.0f);
++    ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_HOLLOW);
++    set_point(&point, 150.0f, 300.0f);
++    ID2D1GeometrySink_AddLine(sink, point);
++    {
++        D2D1_QUADRATIC_BEZIER_SEGMENT quadratic = {{150.0f, 300.0f}, {200.0f, 250.0f}};
++
++        ID2D1GeometrySink_AddQuadraticBezier(sink, &quadratic);
++    }
++    ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_OPEN);
++    hr = ID2D1GeometrySink_Close(sink);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++    ID2D1GeometrySink_Release(sink);
++
++    ID2D1RenderTarget_BeginDraw(rt);
++    set_color(&color, 0.0f, 0.0f, 0.0f, 1.0f);
++    ID2D1RenderTarget_Clear(rt, &color);
++    ID2D1RenderTarget_DrawGeometry(rt, (ID2D1Geometry *)geometry, (ID2D1Brush *)brush, 4.0f, NULL);
++    hr = ID2D1RenderTarget_EndDraw(rt, NULL, NULL);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++    get_surface_readback(&ctx, &rb);
++    {
++        static const RECT straight = {110, 296, 140, 304}, ahead = {162, 296, 180, 304};
++
++        ok(count_lit_pixels(&rb, &straight), "The stroke was not drawn.\n");
++        n = count_lit_pixels(&rb, &ahead);
++        ok(!n, "Got %u pixels ahead of a join with a degenerate curve.\n", n);
++    }
++    release_resource_readback(&rb);
++
++    ID2D1SolidColorBrush_Release(brush);
++    ID2D1PathGeometry_Release(geometry);
++    release_test_context(&ctx);
++}
++
+ static void test_draw_geometry(BOOL d3d11)
+ {
+     ID2D1TransformedGeometry *transformed_geometry[4];
+@@ -18630,6 +18918,8 @@ START_TEST(d2d1)
+     queue_d3d10_test(test_stroke_style);
+     queue_test(test_gradient);
+     queue_test(test_draw_geometry);
++    queue_test(test_stroke_line_join);
++    queue_test(test_stroke_cubic_bezier);
+     queue_test(test_fill_geometry);
+     queue_test(test_wic_gdi_interop);
+     queue_test(test_layer);

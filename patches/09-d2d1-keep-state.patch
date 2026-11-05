@@ -1,0 +1,384 @@
+d2d1: keep its D3D state bound within one BeginDraw/EndDraw on internal devices (with a d2d1 test).
+Applies to Wine 11.19. LGPL-2.1-or-later.
+
+diff --git a/dlls/d2d1/d2d1_private.h b/dlls/d2d1/d2d1_private.h
+index ba6cea7..6803df5 100644
+--- a/dlls/d2d1/d2d1_private.h
++++ b/dlls/d2d1/d2d1_private.h
+@@ -221,6 +221,12 @@ struct d2d_device_context
+     struct d2d_clip_stack clip_stack;
+ 
+     struct d2d_indexed_objects vertex_buffers;
++
++    /* See d2d_device_context_draw(). */
++    BOOL keep_d3d_state_bound;
++    BOOL in_draw;
++    DWORD d3d_state_bound_thread;
++    ID3DDeviceContextState *saved_d3d_state;
+ };
+ 
+ HRESULT d2d_d3d_create_render_target(struct d2d_device *device, IDXGISurface *surface, IUnknown *outer_unknown,
+diff --git a/dlls/d2d1/device.c b/dlls/d2d1/device.c
+index 552d6d4..ab55625 100644
+--- a/dlls/d2d1/device.c
++++ b/dlls/d2d1/device.c
+@@ -116,12 +116,48 @@ static void d2d_clip_stack_pop(struct d2d_clip_stack *stack)
+     --stack->count;
+ }
+ 
++/* Swapping the whole Direct3D context state in and out around every primitive
++ * is expensive, so for the Direct3D devices Direct2D creates itself (HWND, DC
++ * and WIC render targets; applications can't reach their immediate context)
++ * a device context leaves its state bound from the first draw after
++ * BeginDraw() until EndDraw(), Flush(), SetTarget(), GetDC() or its release.
++ * This is per device context and per thread: a draw from another thread first
++ * puts the saved state back. No locks other than the ones the per-draw swap
++ * already used are involved. */
++static void d2d_device_context_unbind_d3d_state(struct d2d_device_context *context,
++        ID3D11DeviceContext1 *d3d_context)
++{
++    ID3D11DeviceContext1_SwapDeviceContextState(d3d_context, context->saved_d3d_state, NULL);
++    ID3DDeviceContextState_Release(context->saved_d3d_state);
++    context->saved_d3d_state = NULL;
++    context->d3d_state_bound_thread = 0;
++}
++
++static void d2d_device_context_restore_d3d_state(struct d2d_device_context *context)
++{
++    ID3D11DeviceContext1 *d3d_context;
++
++    if (!context->keep_d3d_state_bound)
++        return;
++
++    if (context->cs)
++        EnterCriticalSection(context->cs);
++    if (context->d3d_state_bound_thread)
++    {
++        ID3D11Device1_GetImmediateContext1(context->d3d_device, &d3d_context);
++        d2d_device_context_unbind_d3d_state(context, d3d_context);
++        ID3D11DeviceContext1_Release(d3d_context);
++    }
++    if (context->cs)
++        LeaveCriticalSection(context->cs);
++}
++
+ static void d2d_device_context_draw(struct d2d_device_context *render_target, enum d2d_shape_type shape_type,
+         ID3D11Buffer *ib, unsigned int index_count, ID3D11Buffer *vb, unsigned int vb_stride,
+         struct d2d_brush *brush, struct d2d_brush *opacity_brush)
+ {
+     struct d2d_shape_resources *shape_resources = &render_target->shape_resources[shape_type];
+-    ID3DDeviceContextState *prev_state;
++    ID3DDeviceContextState *prev_state = NULL;
+     ID3D11Device1 *device = render_target->d3d_device;
+     ID3D11DeviceContext1 *context;
+     ID3D11Buffer *vs_cb = render_target->vs_cb, *ps_cb = render_target->ps_cb;
+@@ -140,7 +176,18 @@ static void d2d_device_context_draw(struct d2d_device_context *render_target, en
+         EnterCriticalSection(render_target->cs);
+ 
+     ID3D11Device1_GetImmediateContext1(device, &context);
+-    ID3D11DeviceContext1_SwapDeviceContextState(context, render_target->d3d_state, &prev_state);
++    if (render_target->d3d_state_bound_thread && render_target->d3d_state_bound_thread != GetCurrentThreadId())
++        d2d_device_context_unbind_d3d_state(render_target, context);
++    if (!render_target->d3d_state_bound_thread)
++    {
++        ID3D11DeviceContext1_SwapDeviceContextState(context, render_target->d3d_state, &prev_state);
++        if (render_target->in_draw && render_target->keep_d3d_state_bound)
++        {
++            render_target->saved_d3d_state = prev_state;
++            render_target->d3d_state_bound_thread = GetCurrentThreadId();
++            prev_state = NULL;
++        }
++    }
+ 
+     ID3D11DeviceContext1_IASetInputLayout(context, shape_resources->il);
+     ID3D11DeviceContext1_IASetPrimitiveTopology(context, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+@@ -189,9 +236,12 @@ static void d2d_device_context_draw(struct d2d_device_context *render_target, en
+     else
+         ID3D11DeviceContext1_Draw(context, index_count, 0);
+ 
+-    ID3D11DeviceContext1_SwapDeviceContextState(context, prev_state, NULL);
++    if (prev_state)
++    {
++        ID3D11DeviceContext1_SwapDeviceContextState(context, prev_state, NULL);
++        ID3DDeviceContextState_Release(prev_state);
++    }
+     ID3D11DeviceContext1_Release(context);
+-    ID3DDeviceContextState_Release(prev_state);
+ 
+     if (render_target->cs)
+         LeaveCriticalSection(render_target->cs);
+@@ -270,6 +320,7 @@ static ULONG STDMETHODCALLTYPE d2d_device_context_inner_Release(IUnknown *iface)
+     {
+         unsigned int i, j, k;
+ 
++        d2d_device_context_restore_d3d_state(context);
+         d2d_clip_stack_cleanup(&context->clip_stack);
+         IDWriteRenderingParams_Release(context->default_text_rendering_params);
+         if (context->text_rendering_params)
+@@ -1863,6 +1914,8 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_Flush(ID2D1DeviceContext6 *i
+ 
+     FIXME("iface %p, tag1 %p, tag2 %p stub!\n", iface, tag1, tag2);
+ 
++    d2d_device_context_restore_d3d_state(context);
++
+     if (context->ops && context->ops->device_context_present)
+         context->ops->device_context_present(context->outer_unknown);
+ 
+@@ -2060,6 +2113,7 @@ static void STDMETHODCALLTYPE d2d_device_context_BeginDraw(ID2D1DeviceContext6 *
+         d2d_command_list_begin_draw(context->target.command_list, context);
+ 
+     memset(&context->error, 0, sizeof(context->error));
++    context->in_draw = TRUE;
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE d2d_device_context_EndDraw(ID2D1DeviceContext6 *iface,
+@@ -2070,6 +2124,9 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_EndDraw(ID2D1DeviceContext6
+ 
+     TRACE("iface %p, tag1 %p, tag2 %p.\n", iface, tag1, tag2);
+ 
++    context->in_draw = FALSE;
++    d2d_device_context_restore_d3d_state(context);
++
+     if (context->target.type == D2D_TARGET_COMMAND_LIST)
+     {
+         FIXME("Unimplemented for command list target.\n");
+@@ -2568,6 +2625,10 @@ static void STDMETHODCALLTYPE d2d_device_context_SetTarget(ID2D1DeviceContext6 *
+ 
+     TRACE("iface %p, target %p.\n", iface, target);
+ 
++    /* Don't keep the previous target bound; HWND render targets resize their
++     * swapchain right after SetTarget(NULL). */
++    d2d_device_context_restore_d3d_state(context);
++
+     if (!target)
+     {
+         d2d_device_context_reset_target(context);
+@@ -3691,6 +3752,8 @@ static HRESULT STDMETHODCALLTYPE d2d_gdi_interop_render_target_GetDC(ID2D1GdiInt
+     if (render_target->target.hdc)
+         return D2DERR_WRONG_STATE;
+ 
++    d2d_device_context_restore_d3d_state(render_target);
++
+     if (FAILED(hr = d2d_gdi_interop_get_surface(render_target, &surface)))
+         return hr;
+ 
+@@ -4229,6 +4292,21 @@ shape_info[] =
+      "curve",                       shape_vs_code_curve,          sizeof(shape_vs_code_curve) - 1},
+ };
+ 
++/* Whether d3d_device is the device the factory created for its HWND, DC and
++ * WIC render targets. */
++static BOOL d2d_factory_is_internal_device(struct d2d_factory *factory, ID3D11Device1 *d3d_device)
++{
++    ID3D11Device1 *internal;
++    BOOL ret;
++
++    if (!factory->device || FAILED(ID3D10Device1_QueryInterface(factory->device,
++            &IID_ID3D11Device1, (void **)&internal)))
++        return FALSE;
++    ret = internal == d3d_device;
++    ID3D11Device1_Release(internal);
++    return ret;
++}
++
+ static HRESULT d2d_device_context_init(struct d2d_device_context *render_target,
+         struct d2d_device *device, IUnknown *outer_unknown, const struct d2d_device_context_ops *ops)
+ {
+@@ -4277,6 +4355,7 @@ static HRESULT d2d_device_context_init(struct d2d_device_context *render_target,
+         WARN("Failed to query ID3D11Device1 interface, hr %#lx.\n", hr);
+         goto err;
+     }
++    render_target->keep_d3d_state_bound = d2d_factory_is_internal_device(factory, render_target->d3d_device);
+ 
+     if (FAILED(hr = ID3D11Device1_CreateDeviceContextState(render_target->d3d_device,
+             0, &feature_levels, 1, D3D11_SDK_VERSION, &IID_ID3D11Device1, NULL,
+diff --git a/dlls/d2d1/tests/d2d1.c b/dlls/d2d1/tests/d2d1.c
+index 94aa458..08ccabd 100644
+--- a/dlls/d2d1/tests/d2d1.c
++++ b/dlls/d2d1/tests/d2d1.c
+@@ -11673,6 +11673,177 @@ static void test_geometry_group(BOOL d3d11)
+     release_test_context(&ctx);
+ }
+ 
++struct d3d11_app_state
++{
++    ID3D11Buffer *cb;
++    ID3D11BlendState *bs;
++    float viewport_width;
++};
++
++static void set_d3d11_app_state(ID3D11DeviceContext *context, struct d3d11_app_state *state, float viewport_width)
++{
++    static const float blend_factor[] = {0.25f, 0.5f, 0.75f, 1.0f};
++    D3D11_VIEWPORT vp = {1.0f, 2.0f, viewport_width, 33.0f, 0.0f, 1.0f};
++
++    state->viewport_width = viewport_width;
++    ID3D11DeviceContext_VSSetConstantBuffers(context, 3, 1, &state->cb);
++    ID3D11DeviceContext_PSSetConstantBuffers(context, 0, 1, &state->cb);
++    ID3D11DeviceContext_OMSetBlendState(context, state->bs, blend_factor, 0x5);
++    ID3D11DeviceContext_RSSetViewports(context, 1, &vp);
++    ID3D11DeviceContext_IASetPrimitiveTopology(context, D3D11_PRIMITIVE_TOPOLOGY_LINESTRIP);
++}
++
++#define check_d3d11_app_state(a, b, c) check_d3d11_app_state_(__LINE__, a, b, c)
++static void check_d3d11_app_state_(unsigned int line, ID3D11DeviceContext *context,
++        const struct d3d11_app_state *state, BOOL todo)
++{
++    D3D11_PRIMITIVE_TOPOLOGY topology;
++    ID3D11RenderTargetView *rtv;
++    ID3D11BlendState *bs;
++    ID3D11PixelShader *ps;
++    ID3D11Buffer *cb[2];
++    D3D11_VIEWPORT vp;
++    unsigned int count;
++    float factor[4];
++    UINT mask;
++
++    ID3D11DeviceContext_VSGetConstantBuffers(context, 3, 1, &cb[0]);
++    ID3D11DeviceContext_PSGetConstantBuffers(context, 0, 1, &cb[1]);
++    todo_wine_if(todo) ok_(__FILE__, line)(cb[0] == state->cb && cb[1] == state->cb,
++            "Got unexpected constant buffers %p, %p.\n", cb[0], cb[1]);
++    if (cb[0])
++        ID3D11Buffer_Release(cb[0]);
++    if (cb[1])
++        ID3D11Buffer_Release(cb[1]);
++    ID3D11DeviceContext_OMGetBlendState(context, &bs, factor, &mask);
++    todo_wine_if(todo) ok_(__FILE__, line)(bs == state->bs && factor[1] == 0.5f && mask == 0x5,
++            "Got unexpected blend state %p, factor %.8e, mask %#x.\n", bs, factor[1], mask);
++    if (bs)
++        ID3D11BlendState_Release(bs);
++    count = 1;
++    ID3D11DeviceContext_RSGetViewports(context, &count, &vp);
++    todo_wine_if(todo) ok_(__FILE__, line)(count == 1 && vp.Width == state->viewport_width,
++            "Got unexpected viewport count %u, width %.8e.\n", count, vp.Width);
++    ID3D11DeviceContext_IAGetPrimitiveTopology(context, &topology);
++    todo_wine_if(todo) ok_(__FILE__, line)(topology == D3D11_PRIMITIVE_TOPOLOGY_LINESTRIP,
++            "Got unexpected topology %#x.\n", topology);
++    ID3D11DeviceContext_PSGetShader(context, &ps, NULL, NULL);
++    todo_wine_if(todo) ok_(__FILE__, line)(!ps, "Got unexpected pixel shader %p.\n", ps);
++    if (ps)
++        ID3D11PixelShader_Release(ps);
++    ID3D11DeviceContext_OMGetRenderTargets(context, 1, &rtv, NULL);
++    todo_wine_if(todo) ok_(__FILE__, line)(!rtv, "Got unexpected render target view %p.\n", rtv);
++    if (rtv)
++        ID3D11RenderTargetView_Release(rtv);
++}
++
++/* Direct2D must not leave its own Direct3D state on the application's
++ * immediate context once the application can use it: after Flush(),
++ * EndDraw(), and when a device context is released, with one or more device
++ * contexts sharing the Direct3D device. Direct2D only keeps its state bound
++ * between draws on the devices of HWND, DC and WIC render targets, which
++ * applications can't reach. */
++static void test_d3d_state(BOOL d3d11)
++{
++    D3D11_BUFFER_DESC buffer_desc = {0};
++    D3D11_BLEND_DESC blend_desc = {0};
++    struct d3d11_app_state app_state;
++    ID3D11DeviceContext *d3d_context;
++    struct d2d1_test_context ctx;
++    ID2D1SolidColorBrush *brush;
++    ID3D11Device *d3d_device;
++    ID2D1Device *d2d_device;
++    ID2D1DeviceContext *dc2;
++    D2D1_COLOR_F colour;
++    ID2D1Image *image;
++    D2D1_RECT_F rect;
++    HRESULT hr;
++
++    if (!init_test_context(&ctx, d3d11))
++        return;
++
++    hr = IDXGIDevice_QueryInterface(ctx.device, &IID_ID3D11Device, (void **)&d3d_device);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++    ID3D11Device_GetImmediateContext(d3d_device, &d3d_context);
++
++    buffer_desc.ByteWidth = 256;
++    buffer_desc.Usage = D3D11_USAGE_DEFAULT;
++    buffer_desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
++    hr = ID3D11Device_CreateBuffer(d3d_device, &buffer_desc, NULL, &app_state.cb);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++    blend_desc.RenderTarget[0].BlendEnable = TRUE;
++    blend_desc.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
++    blend_desc.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
++    blend_desc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
++    blend_desc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
++    blend_desc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
++    blend_desc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
++    blend_desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
++    hr = ID3D11Device_CreateBlendState(d3d_device, &blend_desc, &app_state.bs);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++
++    /* A second device context on the same Direct3D device. */
++    ID2D1DeviceContext_GetDevice(ctx.context, &d2d_device);
++    hr = ID2D1Device_CreateDeviceContext(d2d_device, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &dc2);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++    ID2D1Device_Release(d2d_device);
++    ID2D1DeviceContext_GetTarget(ctx.context, &image);
++    ID2D1DeviceContext_SetTarget(dc2, image);
++    ID2D1Image_Release(image);
++
++    set_color(&colour, 0.0f, 1.0f, 0.0f, 1.0f);
++    hr = ID2D1DeviceContext_CreateSolidColorBrush(ctx.context, &colour, NULL, &brush);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++    set_rect(&rect, 1.0f, 1.0f, 20.0f, 20.0f);
++
++    set_d3d11_app_state(d3d_context, &app_state, 44.0f);
++    ID2D1DeviceContext_BeginDraw(ctx.context);
++    ID2D1DeviceContext_Clear(ctx.context, &colour);
++    ID2D1DeviceContext_FillRectangle(ctx.context, &rect, (ID2D1Brush *)brush);
++    check_d3d11_app_state(d3d_context, &app_state, FALSE);
++    hr = ID2D1DeviceContext_Flush(ctx.context, NULL, NULL);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++    check_d3d11_app_state(d3d_context, &app_state, FALSE);
++    /* The application changes its state after Flush(), then Direct2D draws
++     * again. */
++    set_d3d11_app_state(d3d_context, &app_state, 45.0f);
++    ID2D1DeviceContext_FillRectangle(ctx.context, &rect, (ID2D1Brush *)brush);
++    hr = ID2D1DeviceContext_EndDraw(ctx.context, NULL, NULL);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++    check_d3d11_app_state(d3d_context, &app_state, FALSE);
++
++    /* Two device contexts drawing interleaved; the one that started drawing
++     * first ends first. */
++    set_d3d11_app_state(d3d_context, &app_state, 46.0f);
++    ID2D1DeviceContext_BeginDraw(ctx.context);
++    ID2D1DeviceContext_BeginDraw(dc2);
++    ID2D1DeviceContext_FillRectangle(ctx.context, &rect, (ID2D1Brush *)brush);
++    ID2D1DeviceContext_FillRectangle(dc2, &rect, (ID2D1Brush *)brush);
++    ID2D1DeviceContext_FillRectangle(ctx.context, &rect, (ID2D1Brush *)brush);
++    ID2D1DeviceContext_FillRectangle(dc2, &rect, (ID2D1Brush *)brush);
++    hr = ID2D1DeviceContext_EndDraw(ctx.context, NULL, NULL);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++    check_d3d11_app_state(d3d_context, &app_state, FALSE);
++    ID2D1DeviceContext_FillRectangle(dc2, &rect, (ID2D1Brush *)brush);
++    hr = ID2D1DeviceContext_EndDraw(dc2, NULL, NULL);
++    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
++    check_d3d11_app_state(d3d_context, &app_state, FALSE);
++
++    /* A device context released while drawing. */
++    set_d3d11_app_state(d3d_context, &app_state, 47.0f);
++    ID2D1DeviceContext_BeginDraw(dc2);
++    ID2D1DeviceContext_FillRectangle(dc2, &rect, (ID2D1Brush *)brush);
++    ID2D1DeviceContext_Release(dc2);
++    check_d3d11_app_state(d3d_context, &app_state, FALSE);
++
++    ID2D1SolidColorBrush_Release(brush);
++    ID3D11BlendState_Release(app_state.bs);
++    ID3D11Buffer_Release(app_state.cb);
++    ID3D11DeviceContext_Release(d3d_context);
++    ID3D11Device_Release(d3d_device);
++    release_test_context(&ctx);
++}
++
+ static DWORD WINAPI mt_factory_test_thread_func(void *param)
+ {
+     ID2D1Multithread *multithread = param;
+@@ -18373,6 +18544,7 @@ START_TEST(d2d1)
+     queue_d3d10_test(test_colour_space);
+     queue_d3d10_test(test_geometry_group);
+     queue_test(test_mt_factory);
++    queue_d3d1x_test(test_d3d_state, TRUE);
+     queue_d3d10_test(test_effect_register);
+     queue_test(test_effect_context);
+     queue_d3d10_test(test_effect_properties);
