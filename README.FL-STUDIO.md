@@ -33,15 +33,16 @@ Signed tags named `fl-studio-11.19-N` mark tested states of the branch.
 ## Patch files
 
 `patches/` holds the same fixes as plain diffs for applying to a stock Wine 11.19
-source tree without git. Apply them in this order from the top of the tree:
+source tree without git. Apply them in number order from the top of the tree:
 
 ```sh
-patch -p1 < patches/audion-flicker-fix.patch
-for p in patches/[01]*.patch; do patch -p1 < "$p"; done
+for p in patches/[01][0-9]-*.patch; do patch -p1 < "$p"; done
 ```
 
-Three commits on the branch have no file here: the crypt32 fix (upstream in Wine
-after 11.19), the gdi32 DeleteObject protection, and the win32u user-lock fix.
+`patches/audion-flicker-fix.patch` is the win32u user-lock fix. It goes on top of
+Audion's flicker patch, so apply it only after that one. Three commits on the branch
+have no file here: the crypt32 fix (upstream in Wine after 11.19) and Audion's two
+patches (flicker and DeleteObject), which come from the Audion project.
 
 ## Building
 
