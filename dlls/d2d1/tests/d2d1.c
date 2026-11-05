@@ -7831,6 +7831,294 @@ static void test_gradient(BOOL d3d11)
     release_test_context(&ctx);
 }
 
+static D2D1_POINT_2F cubic_bezier_point(const D2D1_POINT_2F *p, float t)
+{
+    float s = 1.0f - t;
+    D2D1_POINT_2F r;
+
+    r.x = s * s * s * p[0].x + 3.0f * s * s * t * p[1].x + 3.0f * s * t * t * p[2].x + t * t * t * p[3].x;
+    r.y = s * s * s * p[0].y + 3.0f * s * s * t * p[1].y + 3.0f * s * t * t * p[2].y + t * t * t * p[3].y;
+    return r;
+}
+
+static void test_stroke_cubic_bezier(BOOL d3d11)
+{
+    /* An S-shaped curve with long, crossing handles. A single quadratic Bézier through
+     * the same end points is a poor match for it. */
+    static const D2D1_POINT_2F cubic[] = {{100.0f, 300.0f}, {500.0f, 300.0f}, {0.0f, 150.0f}, {400.0f, 150.0f}};
+    struct d2d1_test_context ctx;
+    ID2D1SolidColorBrush *brush;
+    unsigned int i, j, lit, stray;
+    struct resource_readback rb;
+    ID2D1PathGeometry *geometry;
+    D2D1_BEZIER_SEGMENT segment;
+    ID2D1GeometrySink *sink;
+    D2D1_POINT_2F q, p, c;
+    ID2D1RenderTarget *rt;
+    D2D1_COLOR_F color;
+    float d, min_d, t;
+    HRESULT hr;
+
+    if (!init_test_context(&ctx, d3d11))
+        return;
+    rt = ctx.rt;
+
+    hr = ID2D1Factory_CreatePathGeometry(ctx.factory, &geometry);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    hr = ID2D1PathGeometry_Open(geometry, &sink);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    ID2D1GeometrySink_BeginFigure(sink, cubic[0], D2D1_FIGURE_BEGIN_HOLLOW);
+    segment.point1 = cubic[1];
+    segment.point2 = cubic[2];
+    segment.point3 = cubic[3];
+    ID2D1GeometrySink_AddBezier(sink, &segment);
+    ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_OPEN);
+    hr = ID2D1GeometrySink_Close(sink);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    ID2D1GeometrySink_Release(sink);
+
+    set_color(&color, 1.0f, 1.0f, 1.0f, 1.0f);
+    hr = ID2D1RenderTarget_CreateSolidColorBrush(rt, &color, NULL, &brush);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    ID2D1RenderTarget_SetAntialiasMode(rt, D2D1_ANTIALIAS_MODE_ALIASED);
+
+    ID2D1RenderTarget_BeginDraw(rt);
+    set_color(&color, 0.0f, 0.0f, 0.0f, 1.0f);
+    ID2D1RenderTarget_Clear(rt, &color);
+    ID2D1RenderTarget_DrawGeometry(rt, (ID2D1Geometry *)geometry, (ID2D1Brush *)brush, 4.0f, NULL);
+    hr = ID2D1RenderTarget_EndDraw(rt, NULL, NULL);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+
+    get_surface_readback(&ctx, &rb);
+
+    /* The stroke follows the curve. */
+    for (i = 1, lit = 0; i < 20; ++i)
+    {
+        p = cubic_bezier_point(cubic, i / 20.0f);
+        if ((get_readback_colour(&rb, p.x, p.y) & 0x00ffffff) != 0x000000)
+            ++lit;
+    }
+    ok(lit == 19, "Got %u of 19 points along the curve drawn.\n", lit);
+
+    /* ...and nothing is drawn along the single quadratic approximation, away from it. */
+    q.x = 0.75f * (cubic[1].x + cubic[2].x) - 0.25f * (cubic[0].x + cubic[3].x);
+    q.y = 0.75f * (cubic[1].y + cubic[2].y) - 0.25f * (cubic[0].y + cubic[3].y);
+    for (i = 1, stray = 0; i < 100; ++i)
+    {
+        t = i / 100.0f;
+        p.x = (1.0f - t) * (1.0f - t) * cubic[0].x + 2.0f * t * (1.0f - t) * q.x + t * t * cubic[3].x;
+        p.y = (1.0f - t) * (1.0f - t) * cubic[0].y + 2.0f * t * (1.0f - t) * q.y + t * t * cubic[3].y;
+        for (j = 0, min_d = FLT_MAX; j <= 1000; ++j)
+        {
+            c = cubic_bezier_point(cubic, j / 1000.0f);
+            d = sqrtf((c.x - p.x) * (c.x - p.x) + (c.y - p.y) * (c.y - p.y));
+            min_d = min(min_d, d);
+        }
+        if (min_d > 6.0f && (get_readback_colour(&rb, p.x, p.y) & 0x00ffffff) != 0x000000)
+            ++stray;
+    }
+    ok(!stray, "Got %u points drawn off the curve.\n", stray);
+
+    release_resource_readback(&rb);
+    ID2D1SolidColorBrush_Release(brush);
+    ID2D1PathGeometry_Release(geometry);
+    release_test_context(&ctx);
+}
+
+static unsigned int count_lit_pixels(struct resource_readback *rb, const RECT *r)
+{
+    unsigned int x, y, count = 0;
+
+    for (y = r->top; y < r->bottom; ++y)
+    {
+        for (x = r->left; x < r->right; ++x)
+        {
+            if ((get_readback_colour(rb, x, y) & 0x00ffffff) != 0x000000)
+                ++count;
+        }
+    }
+    return count;
+}
+
+static void test_stroke_line_join(BOOL d3d11)
+{
+    static const struct
+    {
+        BOOL use_style;
+        D2D1_LINE_JOIN join;
+        float miter_limit;
+        BOOL tip;
+    }
+    tests[] =
+    {
+        /* The corner turns back by about 3 degrees, so its full miter reaches about 40
+         * half-widths (80 pixels) past the corner. */
+        {TRUE,  D2D1_LINE_JOIN_MITER,           100.0f, TRUE},
+        {TRUE,  D2D1_LINE_JOIN_MITER,             2.0f, FALSE},
+        {TRUE,  D2D1_LINE_JOIN_MITER_OR_BEVEL,    2.0f, FALSE},
+        {TRUE,  D2D1_LINE_JOIN_MITER_OR_BEVEL,  100.0f, TRUE},
+        {TRUE,  D2D1_LINE_JOIN_BEVEL,           100.0f, FALSE},
+        {TRUE,  D2D1_LINE_JOIN_ROUND,           100.0f, FALSE},
+        /* No stroke style: a mitered join with a miter limit of 10. */
+        {FALSE, D2D1_LINE_JOIN_MITER,            10.0f, FALSE},
+    };
+    static const RECT body = {200, 230, 220, 255}, beyond = {330, 220, 350, 260};
+    D2D1_STROKE_STYLE_PROPERTIES desc;
+    struct d2d1_test_context ctx;
+    ID2D1StrokeStyle *style;
+    ID2D1SolidColorBrush *brush;
+    struct resource_readback rb;
+    ID2D1PathGeometry *geometry;
+    ID2D1GeometrySink *sink;
+    ID2D1RenderTarget *rt;
+    D2D1_COLOR_F color;
+    D2D1_POINT_2F point;
+    unsigned int i, n;
+    HRESULT hr;
+
+    if (!init_test_context(&ctx, d3d11))
+        return;
+    rt = ctx.rt;
+
+    hr = ID2D1Factory_CreatePathGeometry(ctx.factory, &geometry);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    hr = ID2D1PathGeometry_Open(geometry, &sink);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    set_point(&point, 100.0f, 240.0f);
+    ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_HOLLOW);
+    set_point(&point, 300.0f, 240.0f);
+    ID2D1GeometrySink_AddLine(sink, point);
+    set_point(&point, 100.0f, 250.0f);
+    ID2D1GeometrySink_AddLine(sink, point);
+    ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_OPEN);
+    hr = ID2D1GeometrySink_Close(sink);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    ID2D1GeometrySink_Release(sink);
+
+    set_color(&color, 1.0f, 1.0f, 1.0f, 1.0f);
+    hr = ID2D1RenderTarget_CreateSolidColorBrush(rt, &color, NULL, &brush);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    ID2D1RenderTarget_SetAntialiasMode(rt, D2D1_ANTIALIAS_MODE_ALIASED);
+
+    for (i = 0; i < ARRAY_SIZE(tests); ++i)
+    {
+        winetest_push_context("Test %u", i);
+
+        style = NULL;
+        if (tests[i].use_style)
+        {
+            desc.startCap = D2D1_CAP_STYLE_FLAT;
+            desc.endCap = D2D1_CAP_STYLE_FLAT;
+            desc.dashCap = D2D1_CAP_STYLE_FLAT;
+            desc.lineJoin = tests[i].join;
+            desc.miterLimit = tests[i].miter_limit;
+            desc.dashStyle = D2D1_DASH_STYLE_SOLID;
+            desc.dashOffset = 0.0f;
+            hr = ID2D1Factory_CreateStrokeStyle(ctx.factory, &desc, NULL, 0, &style);
+            ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+        }
+
+        ID2D1RenderTarget_BeginDraw(rt);
+        set_color(&color, 0.0f, 0.0f, 0.0f, 1.0f);
+        ID2D1RenderTarget_Clear(rt, &color);
+        ID2D1RenderTarget_DrawGeometry(rt, (ID2D1Geometry *)geometry, (ID2D1Brush *)brush, 4.0f, style);
+        hr = ID2D1RenderTarget_EndDraw(rt, NULL, NULL);
+        ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+
+        get_surface_readback(&ctx, &rb);
+        ok(count_lit_pixels(&rb, &body), "The stroke was not drawn.\n");
+        n = count_lit_pixels(&rb, &beyond);
+        if (tests[i].tip)
+            ok(n, "Expected the miter tip to be drawn.\n");
+        else
+            ok(!n, "Got %u pixels past the miter limit.\n", n);
+        release_resource_readback(&rb);
+
+        if (style)
+            ID2D1StrokeStyle_Release(style);
+        winetest_pop_context();
+    }
+
+    ID2D1PathGeometry_Release(geometry);
+
+    /* Two short collinear segments, then a turn. The join between the collinear
+     * segments needs no geometry at all: nothing may be drawn straight ahead of it,
+     * past the turn. */
+    hr = ID2D1Factory_CreatePathGeometry(ctx.factory, &geometry);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    hr = ID2D1PathGeometry_Open(geometry, &sink);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    set_point(&point, 100.0f, 240.0f);
+    ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_HOLLOW);
+    set_point(&point, 110.0f, 240.0f);
+    ID2D1GeometrySink_AddLine(sink, point);
+    set_point(&point, 120.0f, 240.0f);
+    ID2D1GeometrySink_AddLine(sink, point);
+    set_point(&point, 130.0f, 280.0f);
+    ID2D1GeometrySink_AddLine(sink, point);
+    ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_OPEN);
+    hr = ID2D1GeometrySink_Close(sink);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    ID2D1GeometrySink_Release(sink);
+
+    ID2D1RenderTarget_BeginDraw(rt);
+    set_color(&color, 0.0f, 0.0f, 0.0f, 1.0f);
+    ID2D1RenderTarget_Clear(rt, &color);
+    ID2D1RenderTarget_DrawGeometry(rt, (ID2D1Geometry *)geometry, (ID2D1Brush *)brush, 4.0f, NULL);
+    hr = ID2D1RenderTarget_EndDraw(rt, NULL, NULL);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    get_surface_readback(&ctx, &rb);
+    {
+        static const RECT straight = {102, 236, 118, 244}, ahead = {128, 230, 150, 246};
+
+        ok(count_lit_pixels(&rb, &straight), "The stroke was not drawn.\n");
+        n = count_lit_pixels(&rb, &ahead);
+        ok(!n, "Got %u pixels ahead of a collinear join.\n", n);
+    }
+    release_resource_readback(&rb);
+    ID2D1PathGeometry_Release(geometry);
+
+    /* A quadratic whose control point is its start point leaves it towards its end
+     * point; the join may not treat it as having no direction. */
+    hr = ID2D1Factory_CreatePathGeometry(ctx.factory, &geometry);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    hr = ID2D1PathGeometry_Open(geometry, &sink);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    set_point(&point, 100.0f, 300.0f);
+    ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_HOLLOW);
+    set_point(&point, 150.0f, 300.0f);
+    ID2D1GeometrySink_AddLine(sink, point);
+    {
+        D2D1_QUADRATIC_BEZIER_SEGMENT quadratic = {{150.0f, 300.0f}, {200.0f, 250.0f}};
+
+        ID2D1GeometrySink_AddQuadraticBezier(sink, &quadratic);
+    }
+    ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_OPEN);
+    hr = ID2D1GeometrySink_Close(sink);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    ID2D1GeometrySink_Release(sink);
+
+    ID2D1RenderTarget_BeginDraw(rt);
+    set_color(&color, 0.0f, 0.0f, 0.0f, 1.0f);
+    ID2D1RenderTarget_Clear(rt, &color);
+    ID2D1RenderTarget_DrawGeometry(rt, (ID2D1Geometry *)geometry, (ID2D1Brush *)brush, 4.0f, NULL);
+    hr = ID2D1RenderTarget_EndDraw(rt, NULL, NULL);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    get_surface_readback(&ctx, &rb);
+    {
+        static const RECT straight = {110, 296, 140, 304}, ahead = {162, 296, 180, 304};
+
+        ok(count_lit_pixels(&rb, &straight), "The stroke was not drawn.\n");
+        n = count_lit_pixels(&rb, &ahead);
+        ok(!n, "Got %u pixels ahead of a join with a degenerate curve.\n", n);
+    }
+    release_resource_readback(&rb);
+
+    ID2D1SolidColorBrush_Release(brush);
+    ID2D1PathGeometry_Release(geometry);
+    release_test_context(&ctx);
+}
+
 static void test_draw_geometry(BOOL d3d11)
 {
     ID2D1TransformedGeometry *transformed_geometry[4];
@@ -18636,6 +18924,8 @@ START_TEST(d2d1)
     queue_d3d10_test(test_stroke_style);
     queue_test(test_gradient);
     queue_test(test_draw_geometry);
+    queue_test(test_stroke_line_join);
+    queue_test(test_stroke_cubic_bezier);
     queue_test(test_fill_geometry);
     queue_test(test_wic_gdi_interop);
     queue_test(test_layer);

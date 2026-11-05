@@ -1057,11 +1057,26 @@ static BOOL d2d_figure_add_original_bezier_controls(struct d2d_figure *figure, s
     return TRUE;
 }
 
+/* Point and derivative of the cubic Bézier p[0..3] at t. */
+static void d2d_cubic_bezier_eval(const D2D1_POINT_2F *p, float t, D2D1_POINT_2F *point, D2D1_POINT_2F *tangent)
+{
+    float s = 1.0f - t;
+
+    point->x = s * s * s * p[0].x + 3.0f * s * s * t * p[1].x + 3.0f * s * t * t * p[2].x + t * t * t * p[3].x;
+    point->y = s * s * s * p[0].y + 3.0f * s * s * t * p[1].y + 3.0f * s * t * t * p[2].y + t * t * t * p[3].y;
+    tangent->x = 3.0f * (s * s * (p[1].x - p[0].x) + 2.0f * s * t * (p[2].x - p[1].x) + t * t * (p[3].x - p[2].x));
+    tangent->y = 3.0f * (s * s * (p[1].y - p[0].y) + 2.0f * s * t * (p[2].y - p[1].y) + t * t * (p[3].y - p[2].y));
+}
+
 static bool d2d_figure_add_beziers(struct d2d_figure *figure, const D2D1_BEZIER_SEGMENT *beziers,
         UINT32 count)
 {
-    D2D1_POINT_2F p;
-    unsigned int i;
+    /* Largest distance, in geometry units, between a cubic and the quadratics that
+     * stand in for it. */
+    static const float tolerance = 0.1f;
+    D2D1_POINT_2F p[4], p0, p1, t0, t1, q, d;
+    unsigned int i, j, n;
+    float t, dt, e;
 
     for (i = 0; i < count; ++i)
     {
@@ -1073,23 +1088,55 @@ static bool d2d_figure_add_beziers(struct d2d_figure *figure, const D2D1_BEZIER_
             return false;
         }
 
-        /* FIXME: This tries to approximate a cubic Bézier with a quadratic one. */
-        p.x = (beziers[i].point1.x + beziers[i].point2.x) * 0.75f;
-        p.y = (beziers[i].point1.y + beziers[i].point2.y) * 0.75f;
-        p.x -= (figure->vertices[figure->vertex_count - 1].x + beziers[i].point3.x) * 0.25f;
-        p.y -= (figure->vertices[figure->vertex_count - 1].y + beziers[i].point3.y) * 0.25f;
-        figure->vertex_types[figure->vertex_count - 1] = D2D_VERTEX_TYPE_BEZIER;
+        p[0] = figure->vertices[figure->vertex_count - 1];
+        p[1] = beziers[i].point1;
+        p[2] = beziers[i].point2;
+        p[3] = beziers[i].point3;
 
-        d2d_rect_get_bezier_bounds(&bezier_bounds, &figure->vertices[figure->vertex_count - 1],
-                &p, &beziers[i].point3);
+        /* Each piece of the cubic is drawn as one quadratic, with the control point
+         * (3(c₁ + c₂) - (p₀ + p₃)) / 4 of the piece's control points c. That is
+         * off by at most √3/36 · |p₃ - 3p₂ + 3p₁ - p₀|, and splitting the cubic into
+         * n pieces divides this by n³. */
+        d.x = p[3].x - 3.0f * p[2].x + 3.0f * p[1].x - p[0].x;
+        d.y = p[3].y - 3.0f * p[2].y + 3.0f * p[1].y - p[0].y;
+        e = sqrtf(3.0f) / 36.0f * sqrtf(d.x * d.x + d.y * d.y);
+        n = min(max(ceilf(cbrtf(e / tolerance)), 1.0f), 64.0f);
 
-        if (!d2d_figure_add_bezier_controls(figure, 1, &p))
-            return false;
+        dt = 1.0f / n;
+        d2d_cubic_bezier_eval(p, 0.0f, &p0, &t0);
+        for (j = 0; j < n; ++j)
+        {
+            t = (j + 1) * dt;
+            if (j + 1 == n)
+            {
+                p1 = p[3];
+                d2d_cubic_bezier_eval(p, 1.0f, &q, &t1);
+            }
+            else
+            {
+                d2d_cubic_bezier_eval(p, t, &p1, &t1);
+            }
 
-        if (!d2d_figure_add_vertex(figure, beziers[i].point3))
-            return false;
+            /* The piece's cubic control points are p0 + t0·dt/3 and p1 - t1·dt/3. */
+            q.x = 0.75f * (p0.x + p1.x + (t0.x - t1.x) * dt / 3.0f) - 0.25f * (p0.x + p1.x);
+            q.y = 0.75f * (p0.y + p1.y + (t0.y - t1.y) * dt / 3.0f) - 0.25f * (p0.y + p1.y);
 
-        d2d_rect_union(&figure->bounds, &bezier_bounds);
+            /* Pieces after the first are split segments of the same cubic, so that
+             * the figure still has a single segment for it. */
+            figure->vertex_types[figure->vertex_count - 1] = j ? D2D_VERTEX_TYPE_SPLIT_BEZIER : D2D_VERTEX_TYPE_BEZIER;
+
+            d2d_rect_get_bezier_bounds(&bezier_bounds, &p0, &q, &p1);
+
+            if (!d2d_figure_add_bezier_controls(figure, 1, &q))
+                return false;
+
+            if (!d2d_figure_add_vertex(figure, p1))
+                return false;
+
+            d2d_rect_union(&figure->bounds, &bezier_bounds);
+            p0 = p1;
+            t0 = t1;
+        }
     }
 
     return true;
@@ -2987,6 +3034,13 @@ static BOOL d2d_geometry_outline_add_join(struct d2d_geometry *geometry,
     ccw = d2d_point_ccw(&origin, prev, next);
     if (ccw == 0.0f)
     {
+        /* A straight continuation needs no join; smooth curves made of short
+         * pieces have one at every piece, and anything drawn here would stick out
+         * along the tangent where the curve bends away. */
+        if (d2d_point_dot(prev, next) < 0.0f)
+            return TRUE;
+
+        /* The path turns back on itself. */
         d2d_outline_vertex_set(&v[0], p0->x, p0->y, -prev->x, -prev->y, -prev->x, -prev->y);
         d2d_outline_vertex_set(&v[1], p0->x, p0->y,  prev->x,  prev->y,  prev->x,  prev->y);
         d2d_outline_vertex_set(&v[2], p0->x + 25.0f * -prev->x, p0->y + 25.0f * -prev->y,
@@ -2994,24 +3048,38 @@ static BOOL d2d_geometry_outline_add_join(struct d2d_geometry *geometry,
         d2d_outline_vertex_set(&v[3], p0->x + 25.0f * -prev->x, p0->y + 25.0f * -prev->y,
                 -prev->x, -prev->y, -prev->x, -prev->y);
     }
+    /* v[1] and v[3] are the outer edges of the two segments at P₀, v[2] is the outer
+     * miter tip between them (the vertex shader clamps or bevels it at the miter
+     * limit), and v[0] is the inner edge of the previous segment. Using the inner
+     * miter intersection instead would reach as far behind the corner as the tip
+     * reaches past it. */
     else if (ccw < 0.0f)
     {
-        d2d_outline_vertex_set(&v[0], p0->x, p0->y,  next->x,  next->y, -prev->x, -prev->y);
+        d2d_outline_vertex_set(&v[0], p0->x, p0->y, -prev->x, -prev->y, -prev->x, -prev->y);
         d2d_outline_vertex_set(&v[1], p0->x, p0->y, -next->x, -next->y, -next->x, -next->y);
         d2d_outline_vertex_set(&v[2], p0->x, p0->y, -next->x, -next->y,  prev->x,  prev->y);
         d2d_outline_vertex_set(&v[3], p0->x, p0->y,  prev->x,  prev->y,  prev->x,  prev->y);
     }
     else
     {
-        d2d_outline_vertex_set(&v[0], p0->x, p0->y,  prev->x,  prev->y, -next->x, -next->y);
+        d2d_outline_vertex_set(&v[0], p0->x, p0->y,  prev->x,  prev->y,  prev->x,  prev->y);
         d2d_outline_vertex_set(&v[1], p0->x, p0->y, -prev->x, -prev->y, -prev->x, -prev->y);
         d2d_outline_vertex_set(&v[2], p0->x, p0->y, -prev->x, -prev->y,  next->x,  next->y);
         d2d_outline_vertex_set(&v[3], p0->x, p0->y,  next->x,  next->y,  next->x,  next->y);
     }
     geometry->outline.vertex_count += 4;
 
-    d2d_face_set(&f[0], base_idx + 1, base_idx + 0, base_idx + 2);
-    d2d_face_set(&f[1], base_idx + 2, base_idx + 0, base_idx + 3);
+    if (ccw == 0.0f)
+    {
+        d2d_face_set(&f[0], base_idx + 1, base_idx + 0, base_idx + 2);
+        d2d_face_set(&f[1], base_idx + 2, base_idx + 0, base_idx + 3);
+    }
+    else
+    {
+        /* The miter between the outer edges, and the bevel that closes the corner. */
+        d2d_face_set(&f[0], base_idx + 1, base_idx + 2, base_idx + 3);
+        d2d_face_set(&f[1], base_idx + 1, base_idx + 3, base_idx + 0);
+    }
     geometry->outline.face_count += 2;
 
     return TRUE;
@@ -3193,7 +3261,13 @@ static BOOL d2d_geometry_add_figure_outline(struct d2d_geometry *geometry,
         /* In case of a CLOSED path, a join between first and last vertex is
          * required. */
         if (d2d_vertex_type_is_bezier(figure->vertex_types[vertex_count - 1]))
+        {
+            /* A control point on the curve's end point gives it no direction
+             * there; it then arrives from its start point. */
             prev = &figure->bezier_controls[figure->bezier_control_count - 1];
+            if (!memcmp(prev, p0, sizeof(*p0)))
+                prev = &figure->vertices[vertex_count - 1];
+        }
         else
             prev = &figure->vertices[vertex_count - 1];
     }
@@ -3216,11 +3290,16 @@ static BOOL d2d_geometry_add_figure_outline(struct d2d_geometry *geometry,
          * p1: next vertex. */
         if (d2d_vertex_type_is_bezier(type))
         {
-            next_prev = next = &figure->bezier_controls[bezier_idx++];
+            const D2D1_POINT_2F *control = &figure->bezier_controls[bezier_idx++];
+
             /* type BEZIER implies i + 1 < figure->vertex_count. */
             p1 = &figure->vertices[i + 1];
+            /* A control point on an end point gives the curve no direction there;
+             * it leaves P₀ towards P₁ and arrives at P₁ from P₀. */
+            next = memcmp(control, p0, sizeof(*p0)) ? control : p1;
+            next_prev = memcmp(control, p1, sizeof(*p1)) ? control : p0;
 
-            if (!d2d_geometry_outline_add_bezier_segment(geometry, p0, next, p1))
+            if (!d2d_geometry_outline_add_bezier_segment(geometry, p0, control, p1))
             {
                 ERR("Failed to add bezier segment.\n");
                 return FALSE;
@@ -3251,7 +3330,9 @@ static BOOL d2d_geometry_add_figure_outline(struct d2d_geometry *geometry,
             d2d_point_normalise(&q_prev);
             d2d_point_normalise(&q_next);
 
-            if (!d2d_geometry_outline_add_join(geometry, &q_prev, p0, &q_next))
+            /* A zero-length segment has no direction, so there is no corner to join. */
+            if ((q_prev.x || q_prev.y) && (q_next.x || q_next.y)
+                    && !d2d_geometry_outline_add_join(geometry, &q_prev, p0, &q_next))
             {
                 ERR("Failed to add join.\n");
                 return FALSE;
@@ -3427,6 +3508,11 @@ static void STDMETHODCALLTYPE d2d_geometry_sink_AddLines(ID2D1GeometrySink *ifac
     struct d2d_geometry *geometry = impl_from_ID2D1GeometrySink(iface);
 
     TRACE("iface %p, points %p, count %u.\n", iface, points, count);
+    if (TRACE_ON(d2d))
+    {
+        for (UINT32 i = 0; i < count; ++i)
+            TRACE("  point %s.\n", debug_d2d_point_2f(&points[i]));
+    }
 
     if (geometry->u.path.state != D2D_GEOMETRY_STATE_FIGURE)
     {
@@ -3449,6 +3535,12 @@ static void STDMETHODCALLTYPE d2d_geometry_sink_AddBeziers(ID2D1GeometrySink *if
     struct d2d_geometry *geometry = impl_from_ID2D1GeometrySink(iface);
 
     TRACE("iface %p, beziers %p, count %u.\n", iface, beziers, count);
+    if (TRACE_ON(d2d))
+    {
+        for (UINT32 i = 0; i < count; ++i)
+            TRACE("  bezier %s, %s, %s.\n", debug_d2d_point_2f(&beziers[i].point1),
+                    debug_d2d_point_2f(&beziers[i].point2), debug_d2d_point_2f(&beziers[i].point3));
+    }
 
     if (geometry->u.path.state != D2D_GEOMETRY_STATE_FIGURE)
     {
@@ -3820,6 +3912,12 @@ static void STDMETHODCALLTYPE d2d_geometry_sink_AddQuadraticBeziers(ID2D1Geometr
     struct d2d_geometry *geometry = impl_from_ID2D1GeometrySink(iface);
 
     TRACE("iface %p, beziers %p, bezier_count %u.\n", iface, beziers, bezier_count);
+    if (TRACE_ON(d2d))
+    {
+        for (UINT32 i = 0; i < bezier_count; ++i)
+            TRACE("  quadratic bezier %s, %s.\n", debug_d2d_point_2f(&beziers[i].point1),
+                    debug_d2d_point_2f(&beziers[i].point2));
+    }
 
     if (geometry->u.path.state != D2D_GEOMETRY_STATE_FIGURE)
     {
