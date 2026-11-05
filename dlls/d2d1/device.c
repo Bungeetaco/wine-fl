@@ -991,8 +991,39 @@ static HRESULT d2d_device_context_update_ps_cb(struct d2d_device_context *contex
     return hr;
 }
 
+static void d2d_stroke_join_constants(const struct d2d_stroke_style *style, struct d2d_vec4 *join)
+{
+    /* Without a stroke style, joins are mitered with a miter limit of 10, the
+     * defaults of D2D1_STROKE_STYLE_PROPERTIES. A miter limit below 1 counts as 1. */
+    D2D1_LINE_JOIN line_join = style ? style->desc.lineJoin : D2D1_LINE_JOIN_MITER;
+    float miter_limit = style ? max(style->desc.miterLimit, 1.0f) : 10.0f;
+
+    join->z = join->w = 0.0f;
+    switch (line_join)
+    {
+        case D2D1_LINE_JOIN_MITER_OR_BEVEL:
+            join->x = miter_limit;
+            join->y = 1.0f;
+            break;
+        case D2D1_LINE_JOIN_BEVEL:
+            join->x = 1.0f;
+            join->y = 1.0f;
+            break;
+        case D2D1_LINE_JOIN_ROUND:
+            /* Not drawn round yet; clamping at 1 keeps the join within the round
+             * join's extent. */
+            join->x = 1.0f;
+            join->y = 0.0f;
+            break;
+        default:
+            join->x = miter_limit;
+            join->y = 0.0f;
+            break;
+    }
+}
+
 static HRESULT d2d_device_context_update_vs_cb(struct d2d_device_context *context,
-        const D2D_MATRIX_3X2_F *geometry_transform, float stroke_width)
+        const D2D_MATRIX_3X2_F *geometry_transform, float stroke_width, const struct d2d_stroke_style *stroke_style)
 {
     D3D11_MAPPED_SUBRESOURCE map_desc;
     ID3D11DeviceContext *d3d_context;
@@ -1035,6 +1066,8 @@ static HRESULT d2d_device_context_update_vs_cb(struct d2d_device_context *contex
     cb_data->transform_rty.z = w->_32 * tmp_y;
     cb_data->transform_rty.w = -2.0f / context->pixel_size.height;
 
+    d2d_stroke_join_constants(stroke_style, &cb_data->stroke_join);
+
     ID3D11DeviceContext_Unmap(d3d_context, (ID3D11Resource *)context->vs_cb, 0);
     ID3D11DeviceContext_Release(d3d_context);
 
@@ -1042,11 +1075,12 @@ static HRESULT d2d_device_context_update_vs_cb(struct d2d_device_context *contex
 }
 
 static void d2d_device_context_draw_geometry(struct d2d_device_context *render_target,
-        const struct d2d_geometry *geometry, struct d2d_brush *brush, float stroke_width)
+        const struct d2d_geometry *geometry, struct d2d_brush *brush, float stroke_width,
+        const struct d2d_stroke_style *stroke_style)
 {
     HRESULT hr;
 
-    if (FAILED(hr = d2d_device_context_update_vs_cb(render_target, &geometry->transform, stroke_width)))
+    if (FAILED(hr = d2d_device_context_update_vs_cb(render_target, &geometry->transform, stroke_width, stroke_style)))
     {
         WARN("Failed to update vs constant buffer, hr %#lx.\n", hr);
         return;
@@ -1109,16 +1143,19 @@ static void STDMETHODCALLTYPE d2d_device_context_DrawGeometry(ID2D1DeviceContext
         return;
     }
 
-    if (stroke_style)
-        FIXME("Ignoring stroke style %p.\n", stroke_style);
-
     if (stroke_style_impl)
     {
+        if (stroke_style_impl->desc.dashStyle != D2D1_DASH_STYLE_SOLID
+                || stroke_style_impl->desc.startCap != D2D1_CAP_STYLE_FLAT
+                || stroke_style_impl->desc.endCap != D2D1_CAP_STYLE_FLAT)
+            FIXME("Ignoring dashes and caps of stroke style %p.\n", stroke_style);
+        if (stroke_style_impl->desc.lineJoin == D2D1_LINE_JOIN_ROUND)
+            FIXME("Drawing round joins of stroke style %p as clamped miters.\n", stroke_style);
         if (stroke_style_impl->desc.transformType == D2D1_STROKE_TRANSFORM_TYPE_FIXED)
             stroke_width /= context->drawing_state.transform.m11;
     }
 
-    d2d_device_context_draw_geometry(context, geometry_impl, brush_impl, stroke_width);
+    d2d_device_context_draw_geometry(context, geometry_impl, brush_impl, stroke_width, stroke_style_impl);
 }
 
 static void d2d_device_context_fill_geometry(struct d2d_device_context *render_target,
@@ -1126,7 +1163,7 @@ static void d2d_device_context_fill_geometry(struct d2d_device_context *render_t
 {
     HRESULT hr;
 
-    if (FAILED(hr = d2d_device_context_update_vs_cb(render_target, &geometry->transform, 0.0f)))
+    if (FAILED(hr = d2d_device_context_update_vs_cb(render_target, &geometry->transform, 0.0f, NULL)))
     {
         WARN("Failed to update vs constant buffer, hr %#lx.\n", hr);
         return;
@@ -2073,6 +2110,7 @@ static void STDMETHODCALLTYPE d2d_device_context_Clear(ID2D1DeviceContext6 *ifac
     vs_cb_data->transform_rty.y = 1.0f;
     vs_cb_data->transform_rty.z = 1.0f;
     vs_cb_data->transform_rty.w = -1.0f;
+    d2d_stroke_join_constants(NULL, &vs_cb_data->stroke_join);
 
     ID3D11DeviceContext_Unmap(d3d_context, (ID3D11Resource *)context->vs_cb, 0);
 
@@ -3832,6 +3870,7 @@ static const char shape_vs_code_outline[] =
     "float stroke_width;\n"
     "float4 transform_rtx;\n"
     "float4 transform_rty;\n"
+    "float4 stroke_join;\n"
     "\n"
     "struct output\n"
     "{\n"
@@ -3867,6 +3906,14 @@ static const char shape_vs_code_outline[] =
     "    v_p = float2(-q_prev.y, q_prev.x);\n"
     "    l = -dot(v_p, q_next) / (1.0f + dot(q_prev, q_next));\n"
     "    q_i = l * q_prev + v_p;\n"
+    "\n"
+    "    /* |q⃑ᵢ| is the miter length in half stroke widths; it is 1 for vertices on\n"
+    "     * the stroke's edge and only exceeds it at a miter tip. Past the miter\n"
+    "     * limit, either clamp the tip to the limit along the miter, or move it to\n"
+    "     * the bevel between the two edges, at 1 / |q⃑ᵢ|. */\n"
+    "    l = length(q_i);\n"
+    "    if (l > stroke_join.x)\n"
+    "        q_i *= stroke_join.y != 0.0f ? 1.0f / (l * l) : stroke_join.x / l;\n"
     "\n"
     "    o.b = float4(0.0, 0.0, 0.0, 0.0);\n"
     "\n"

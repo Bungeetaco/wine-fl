@@ -139,6 +139,9 @@ struct d2d_vs_cb
     } transform_geometry;
     struct d2d_vec4 transform_rtx;
     struct d2d_vec4 transform_rty;
+    /* x: miter limit, in half stroke widths; y: non-zero to bevel a join past it instead
+     * of clamping it. Only the outline shader reads these. */
+    struct d2d_vec4 stroke_join;
 };
 
 struct d2d_device_context_ops
