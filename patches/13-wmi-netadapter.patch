@@ -1,0 +1,302 @@
+diff --git a/dlls/nsiproxy.sys/ndis.c b/dlls/nsiproxy.sys/ndis.c
+index 5dde172..bd836f8 100644
+--- a/dlls/nsiproxy.sys/ndis.c
++++ b/dlls/nsiproxy.sys/ndis.c
+@@ -28,6 +28,7 @@
+ #include <sys/types.h>
+ #include <sys/socket.h>
+ #include <sys/ioctl.h>
++#include <sys/stat.h>
+ #include <unistd.h>
+ #include <errno.h>
+ 
+@@ -80,6 +81,7 @@
+ #include "nldef.h"
+ #include "ifdef.h"
+ #include "netiodef.h"
++#include "ntddndis.h"
+ #include "ddk/wdm.h"
+ #include "wine/nsi.h"
+ #include "wine/list.h"
+@@ -100,6 +102,7 @@ struct if_entry
+     IF_PHYSICAL_ADDRESS if_phys_addr;
+     UINT if_index;
+     UINT if_type;
++    BOOL if_hw;
+ };
+ 
+ static struct list if_list = LIST_INIT( if_list );
+@@ -275,6 +278,21 @@ static WCHAR *strdupAtoW( const char *str )
+     return ret;
+ }
+ 
++/* Interfaces backed by a device (a network card) are hardware; bridges, veth, tun and
++ * other software interfaces have no device link in sysfs. */
++static BOOL if_is_hardware( const char *name, UINT type )
++{
++#ifdef __linux__
++    char filename[64];
++    struct stat st;
++
++    snprintf( filename, sizeof(filename), "/sys/class/net/%s/device", name );
++    return !stat( filename, &st );
++#else
++    return type != MIB_IF_TYPE_LOOPBACK;
++#endif
++}
++
+ static struct if_entry *add_entry( UINT index, char *name )
+ {
+     struct if_entry *entry;
+@@ -294,6 +312,7 @@ static struct if_entry *add_entry( UINT index, char *name )
+     }
+ 
+     if_get_physical( name, &entry->if_type, &entry->if_phys_addr );
++    entry->if_hw = if_is_hardware( name, entry->if_type );
+ 
+     entry->if_luid.Info.Reserved = 0;
+     entry->if_luid.Info.NetLuidIndex = index;
+@@ -484,13 +503,16 @@ static void ifinfo_fill_entry( struct if_entry *entry, NET_LUID *key, struct nsi
+         stat->unk = 0;
+         stat->conn_type = NET_IF_CONNECTION_DEDICATED;
+         memcpy( &stat->if_guid, &entry->if_guid, sizeof(entry->if_guid) );
+-        stat->conn_present = entry->if_type != MIB_IF_TYPE_LOOPBACK;
++        stat->conn_present = entry->if_hw;
+         memcpy( &stat->perm_phys_addr, &entry->if_phys_addr, sizeof(entry->if_phys_addr) );
+-        stat->flags.hw = entry->if_type != MIB_IF_TYPE_LOOPBACK;
++        stat->flags.hw = entry->if_hw;
+         stat->flags.filter = 0;
+         stat->flags.unk = 0;
+         stat->media_type = 0;
+-        stat->phys_medium_type = 0;
++        if (!entry->if_hw) stat->phys_medium_type = NdisPhysicalMediumUnspecified;
++        else if (entry->if_type == IF_TYPE_IEEE80211) stat->phys_medium_type = NdisPhysicalMediumNative802_11;
++        else if (entry->if_type == MIB_IF_TYPE_ETHERNET) stat->phys_medium_type = NdisPhysicalMedium802_3;
++        else stat->phys_medium_type = NdisPhysicalMediumUnspecified;
+     }
+ }
+ 
+diff --git a/dlls/wbemprox/builtin.c b/dlls/wbemprox/builtin.c
+index f1c0b24..206d1fc 100644
+--- a/dlls/wbemprox/builtin.c
++++ b/dlls/wbemprox/builtin.c
+@@ -221,6 +221,19 @@ static const struct column col_logicaldisktopartition[] =
+     { L"Antecedent", CIM_REFERENCE|COL_FLAG_DYNAMIC|COL_FLAG_KEY },
+     { L"Dependent",  CIM_REFERENCE|COL_FLAG_DYNAMIC|COL_FLAG_KEY },
+ };
++static const struct column col_msft_netadapter[] =
++{
++    { L"DeviceID",             CIM_STRING|COL_FLAG_DYNAMIC|COL_FLAG_KEY },
++    { L"InterfaceDescription", CIM_STRING|COL_FLAG_DYNAMIC },
++    { L"InterfaceIndex",       CIM_UINT32 },
++    { L"InterfaceType",        CIM_UINT32 },
++    { L"MacAddress",           CIM_STRING|COL_FLAG_DYNAMIC },
++    { L"Name",                 CIM_STRING|COL_FLAG_DYNAMIC },
++    { L"NdisPhysicalMedium",   CIM_UINT32 },
++    { L"PermanentAddress",     CIM_STRING|COL_FLAG_DYNAMIC },
++    { L"PNPDeviceID",          CIM_STRING|COL_FLAG_DYNAMIC },
++    { L"Virtual",              CIM_BOOLEAN },
++};
+ static const struct column col_msft_phys_disk[] =
+ {
+     { L"AdapterSerialNumber",               CIM_STRING },
+@@ -812,6 +825,19 @@ struct record_logicaldisktopartition
+     const WCHAR *antecedent;
+     const WCHAR *dependent;
+ };
++struct record_msft_netadapter
++{
++    const WCHAR *device_id;
++    const WCHAR *interface_description;
++    UINT32       interface_index;
++    UINT32       interface_type;
++    const WCHAR *mac_address;
++    const WCHAR *name;
++    UINT32       ndis_physical_medium;
++    const WCHAR *permanent_address;
++    const WCHAR *pnp_device_id;
++    int          is_virtual;
++};
+ struct record_msft_phys_disk
+ {
+     const WCHAR  *adapter_serial_number;
+@@ -5116,6 +5142,81 @@ static enum fill_status fill_msft_phys_disk( struct table *table, const struct e
+     return status;
+ }
+ 
++/* MSFT_NetAdapter formats addresses as hex digits, with sep between bytes when sep is set. */
++static WCHAR *get_netadapter_address( const BYTE *addr, ULONG len, WCHAR sep )
++{
++    WCHAR *ret, *p;
++    ULONG i;
++
++    if (!len || !(ret = malloc( len * 3 * sizeof(WCHAR) ))) return NULL;
++    for (i = 0, p = ret; i < len; i++)
++    {
++        if (i && sep) *p++ = sep;
++        p += swprintf( p, 3, L"%02X", addr[i] );
++    }
++    return ret;
++}
++
++static enum fill_status fill_msft_netadapter( struct table *table, const struct expr *cond )
++{
++    struct record_msft_netadapter *rec;
++    MIB_IF_TABLE2 *if_table;
++    WCHAR pnp_device_id[64];
++    UINT i, row = 0, offset = 0;
++    enum fill_status status = FILL_STATUS_UNFILTERED;
++
++    if (GetIfTable2( &if_table )) return FILL_STATUS_FAILED;
++    if (!resize_table( table, if_table->NumEntries, sizeof(*rec) ))
++    {
++        FreeMibTable( if_table );
++        return FILL_STATUS_FAILED;
++    }
++    for (i = 0; i < if_table->NumEntries; i++)
++    {
++        const MIB_IF_ROW2 *ifrow = &if_table->Table[i];
++        BOOL hw = ifrow->InterfaceAndOperStatusFlags.HardwareInterface;
++
++        if (ifrow->Type == IF_TYPE_SOFTWARE_LOOPBACK) continue;
++
++        /* Windows lists software adapters under ROOT\NET, hardware ones under their bus. */
++        if (hw)
++            swprintf( pnp_device_id, ARRAY_SIZE(pnp_device_id),
++                      L"PCI\\VEN_8086&DEV_100E&SUBSYS_001E8086&REV_02\\3&267A616A&1&%02X", ifrow->InterfaceIndex );
++        else
++            swprintf( pnp_device_id, ARRAY_SIZE(pnp_device_id), L"ROOT\\NET\\%04u", ifrow->InterfaceIndex );
++
++        rec = (struct record_msft_netadapter *)(table->data + offset);
++        rec->device_id             = guid_to_str( &ifrow->InterfaceGuid );
++        rec->interface_description = wcsdup( ifrow->Description );
++        rec->interface_index       = ifrow->InterfaceIndex;
++        rec->interface_type        = ifrow->Type;
++        rec->mac_address           = get_netadapter_address( ifrow->PhysicalAddress, ifrow->PhysicalAddressLength, '-' );
++        rec->name                  = wcsdup( ifrow->Alias );
++        rec->ndis_physical_medium  = ifrow->PhysicalMediumType;
++        rec->permanent_address     = get_netadapter_address( ifrow->PermanentPhysicalAddress,
++                                                             ifrow->PhysicalAddressLength, 0 );
++        rec->pnp_device_id         = wcsdup( pnp_device_id );
++        rec->is_virtual            = hw ? 0 : -1;
++        if (!match_row( table, row, cond, &status ))
++        {
++            free_row_values( table, row );
++            continue;
++        }
++        offset += sizeof(*rec);
++        row++;
++    }
++    TRACE("created %u rows\n", row);
++    table->num_rows = row;
++
++    FreeMibTable( if_table );
++    return status;
++}
++
++static struct table standardcimv2_builtin_classes[] =
++{
++    { L"MSFT_NetAdapter", C(col_msft_netadapter), 0, 0, NULL, fill_msft_netadapter },
++};
++
+ static struct table win_storage_builtin_classes[] =
+ {
+     { L"MSFT_PhysicalDisk", C(col_msft_phys_disk), 0, 0, NULL, fill_msft_phys_disk },
+@@ -5135,7 +5236,7 @@ builtin_namespaces[WBEMPROX_NAMESPACE_LAST] =
+     {L"cimv2", cimv2_builtin_classes, ARRAY_SIZE(cimv2_builtin_classes)},
+     {L"Microsoft\\Windows\\Storage", win_storage_builtin_classes, ARRAY_SIZE(win_storage_builtin_classes)},
+     {L"SecurityCenter2", NULL, 0},
+-    {L"StandardCimv2", NULL, 0},
++    {L"StandardCimv2", standardcimv2_builtin_classes, ARRAY_SIZE(standardcimv2_builtin_classes)},
+     {L"wmi", wmi_builtin_classes, ARRAY_SIZE(wmi_builtin_classes)},
+ };
+ 
+diff --git a/dlls/wbemprox/tests/query.c b/dlls/wbemprox/tests/query.c
+index 0573632..d682324 100644
+--- a/dlls/wbemprox/tests/query.c
++++ b/dlls/wbemprox/tests/query.c
+@@ -2656,6 +2656,76 @@ static void test_MSFT_PhysicalDisk( IWbemLocator *locator )
+     SysFreeString( query );
+ }
+ 
++static void test_MSFT_NetAdapter( IWbemLocator *locator )
++{
++    BSTR path = SysAllocString( L"ROOT\\StandardCimv2" );
++    BSTR wql = SysAllocString( L"wql" );
++    IEnumWbemClassObject *result;
++    IWbemServices *services;
++    IWbemClassObject *obj;
++    VARIANT val;
++    ULONG count, rows = 0;
++    BSTR query;
++    HRESULT hr;
++
++    hr = IWbemLocator_ConnectServer( locator, path, NULL, NULL, NULL, 0, NULL, NULL, &services );
++    ok( hr == S_OK, "failed to get IWbemServices interface %#lx\n", hr );
++
++    query = SysAllocString( L"SELECT * FROM MSFT_NetAdapter" );
++    hr = IWbemServices_ExecQuery( services, wql, query, 0, NULL, &result );
++    ok( hr == S_OK, "got %#lx\n", hr );
++    SysFreeString( query );
++
++    for (;;)
++    {
++        hr = IEnumWbemClassObject_Next( result, 10000, 1, &obj, &count );
++        if (hr != S_OK) break;
++
++        check_property( obj, L"DeviceID", VT_BSTR, CIM_STRING );
++        check_property( obj, L"InterfaceDescription", VT_BSTR, CIM_STRING );
++        check_property( obj, L"InterfaceIndex", VT_I4, CIM_UINT32 );
++        check_property( obj, L"InterfaceType", VT_I4, CIM_UINT32 );
++        check_property_nullable( obj, L"MacAddress", VT_BSTR, CIM_STRING );
++        check_property( obj, L"Name", VT_BSTR, CIM_STRING );
++        check_property( obj, L"NdisPhysicalMedium", VT_I4, CIM_UINT32 );
++        check_property_nullable( obj, L"PermanentAddress", VT_BSTR, CIM_STRING );
++        check_property_nullable( obj, L"PNPDeviceID", VT_BSTR, CIM_STRING );
++        check_property( obj, L"Virtual", VT_BOOL, CIM_BOOLEAN );
++
++        hr = IWbemClassObject_Get( obj, L"PermanentAddress", 0, &val, NULL, NULL );
++        ok( hr == S_OK, "got %#lx\n", hr );
++        if (V_VT( &val ) == VT_BSTR)
++            ok( wcslen( V_BSTR( &val ) ) == 12 && !wcschr( V_BSTR( &val ), '-' ),
++                "unexpected PermanentAddress %s\n", wine_dbgstr_w( V_BSTR( &val ) ) );
++        VariantClear( &val );
++        IWbemClassObject_Release( obj );
++        rows++;
++    }
++    ok( hr == WBEM_S_FALSE, "got %#lx\n", hr );
++    ok( rows > 0, "no network adapters\n" );
++    IEnumWbemClassObject_Release( result );
++
++    /* Licensing libraries fingerprint the machine with physical adapters. */
++    query = SysAllocString( L"SELECT DeviceID, PermanentAddress, PNPDeviceID FROM MSFT_NetAdapter WHERE "
++                            L"Virtual = FALSE AND (InterfaceType = 6 OR InterfaceType = 71) AND "
++                            L"NOT PNPDeviceID LIKE \"ROOT\\\\%\"" );
++    hr = IWbemServices_ExecQuery( services, wql, query, 0, NULL, &result );
++    ok( hr == S_OK, "got %#lx\n", hr );
++    SysFreeString( query );
++    for (;;)
++    {
++        hr = IEnumWbemClassObject_Next( result, 10000, 1, &obj, &count );
++        if (hr != S_OK) break;
++        check_property( obj, L"PermanentAddress", VT_BSTR, CIM_STRING );
++        IWbemClassObject_Release( obj );
++    }
++    IEnumWbemClassObject_Release( result );
++
++    IWbemServices_Release( services );
++    SysFreeString( wql );
++    SysFreeString( path );
++}
++
+ static void test_SecurityCenter2( IWbemLocator *locator )
+ {
+     BSTR path = SysAllocString( L"ROOT\\SecurityCenter2" );
+@@ -2757,6 +2827,7 @@ START_TEST(query)
+     test_empty_namespace( locator );
+     test_MSSMBios_RawSMBiosTables( locator );
+     test_MSFT_PhysicalDisk( locator );
++    test_MSFT_NetAdapter( locator );
+     test_SecurityCenter2( locator );
+ 
+     SysFreeString( path );

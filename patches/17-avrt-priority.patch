@@ -1,0 +1,205 @@
+diff --git a/configure b/configure
+index f6e2dd6..7a8bea5 100755
+--- a/configure
++++ b/configure
+@@ -21997,6 +21997,7 @@ wine_fn_config_makefile dlls/avifil32 enable_avifil32
+ wine_fn_config_makefile dlls/avifil32/tests enable_tests
+ wine_fn_config_makefile dlls/avifile.dll16 enable_avifile
+ wine_fn_config_makefile dlls/avrt enable_avrt
++wine_fn_config_makefile dlls/avrt/tests enable_tests
+ wine_fn_config_makefile dlls/bcp47langs enable_bcp47langs
+ wine_fn_config_makefile dlls/bcp47langs/tests enable_tests
+ wine_fn_config_makefile dlls/bcrypt enable_bcrypt
+diff --git a/configure.ac b/configure.ac
+index 96050ec..800915d 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -2436,6 +2436,7 @@ WINE_CONFIG_MAKEFILE(dlls/avifil32)
+ WINE_CONFIG_MAKEFILE(dlls/avifil32/tests)
+ WINE_CONFIG_MAKEFILE(dlls/avifile.dll16)
+ WINE_CONFIG_MAKEFILE(dlls/avrt)
++WINE_CONFIG_MAKEFILE(dlls/avrt/tests)
+ WINE_CONFIG_MAKEFILE(dlls/bcp47langs)
+ WINE_CONFIG_MAKEFILE(dlls/bcp47langs/tests)
+ WINE_CONFIG_MAKEFILE(dlls/bcrypt)
+diff --git a/dlls/avrt/main.c b/dlls/avrt/main.c
+index 68af35c..ae7d7b9 100644
+--- a/dlls/avrt/main.c
++++ b/dlls/avrt/main.c
+@@ -54,9 +54,33 @@ HANDLE WINAPI AvSetMmThreadCharacteristicsA(const char *name, DWORD *index)
+     return ret;
+ }
+ 
++struct mm_task
++{
++    DWORD thread_id;
++    int old_priority;
++};
++
++/* MMCSS moves the thread into the real-time priority band (16-31). Wine caps
++   thread priorities at 15 and maps them to Unix niceness when RLIMIT_NICE
++   allows, so time-critical is the closest it can get. */
++static HANDLE set_mm_thread(void)
++{
++    struct mm_task *task;
++
++    if (!(task = malloc(sizeof(*task))))
++    {
++        SetLastError(ERROR_OUTOFMEMORY);
++        return NULL;
++    }
++    task->thread_id = GetCurrentThreadId();
++    task->old_priority = GetThreadPriority(GetCurrentThread());
++    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
++    return task;
++}
++
+ HANDLE WINAPI AvSetMmThreadCharacteristicsW(const WCHAR *name, DWORD *index)
+ {
+-    FIXME("(%s,%p): stub\n", debugstr_w(name), index);
++    TRACE("(%s,%p)\n", debugstr_w(name), index);
+ 
+     if (!name)
+     {
+@@ -70,7 +94,7 @@ HANDLE WINAPI AvSetMmThreadCharacteristicsW(const WCHAR *name, DWORD *index)
+         return NULL;
+     }
+ 
+-    return (HANDLE)0x12345678;
++    return set_mm_thread();
+ }
+ 
+ BOOL WINAPI AvQuerySystemResponsiveness(HANDLE AvrtHandle, ULONG *value)
+@@ -81,13 +105,40 @@ BOOL WINAPI AvQuerySystemResponsiveness(HANDLE AvrtHandle, ULONG *value)
+ 
+ BOOL WINAPI AvRevertMmThreadCharacteristics(HANDLE AvrtHandle)
+ {
+-    FIXME("(%p): stub\n", AvrtHandle);
++    struct mm_task *task = AvrtHandle;
++    HANDLE thread;
++
++    TRACE("(%p)\n", AvrtHandle);
++
++    if (!task)
++    {
++        SetLastError(ERROR_INVALID_HANDLE);
++        return FALSE;
++    }
++
++    if (task->thread_id == GetCurrentThreadId())
++        SetThreadPriority(GetCurrentThread(), task->old_priority);
++    else if ((thread = OpenThread(THREAD_SET_LIMITED_INFORMATION, FALSE, task->thread_id)))
++    {
++        SetThreadPriority(thread, task->old_priority);
++        CloseHandle(thread);
++    }
++    free(task);
+     return TRUE;
+ }
+ 
+ BOOL WINAPI AvSetMmThreadPriority(HANDLE AvrtHandle, AVRT_PRIORITY prio)
+ {
+-    FIXME("(%p)->(%u) stub\n", AvrtHandle, prio);
++    TRACE("(%p)->(%u)\n", AvrtHandle, prio);
++
++    if (!AvrtHandle)
++    {
++        SetLastError(ERROR_INVALID_HANDLE);
++        return FALSE;
++    }
++
++    /* Every MMCSS priority is above what Wine can express; the thread already
++       runs at the highest priority Wine has. */
+     return TRUE;
+ }
+ 
+@@ -117,7 +168,7 @@ HANDLE WINAPI AvSetMmMaxThreadCharacteristicsA(const char *task1, const char *ta
+ 
+ HANDLE WINAPI AvSetMmMaxThreadCharacteristicsW(const WCHAR *task1, const WCHAR *task2, DWORD *index)
+ {
+-    FIXME("(%s,%s,%p): stub\n", debugstr_w(task1), debugstr_w(task2), index);
++    TRACE("(%s,%s,%p)\n", debugstr_w(task1), debugstr_w(task2), index);
+ 
+     if (!task1 || task2)
+     {
+@@ -131,5 +182,5 @@ HANDLE WINAPI AvSetMmMaxThreadCharacteristicsW(const WCHAR *task1, const WCHAR *
+         return NULL;
+     }
+ 
+-    return (HANDLE)0x12345678;
++    return set_mm_thread();
+ }
+diff --git a/dlls/avrt/tests/Makefile.in b/dlls/avrt/tests/Makefile.in
+new file mode 100644
+index 0000000..f1a4f87
+--- /dev/null
++++ b/dlls/avrt/tests/Makefile.in
+@@ -0,0 +1,5 @@
++TESTDLL   = avrt.dll
++IMPORTS   = avrt
++
++SOURCES = \
++	avrt.c
+diff --git a/dlls/avrt/tests/avrt.c b/dlls/avrt/tests/avrt.c
+new file mode 100644
+index 0000000..9819f25
+--- /dev/null
++++ b/dlls/avrt/tests/avrt.c
+@@ -0,0 +1,57 @@
++/*
++ * Tests for the multimedia class scheduler client (avrt)
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <windows.h>
++#include <avrt.h>
++
++#include "wine/test.h"
++
++static void test_thread_characteristics(void)
++{
++    DWORD index = 0;
++    HANDLE task;
++    BOOL ret;
++    int prio;
++
++    ret = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
++    ok(ret, "SetThreadPriority failed, error %lu.\n", GetLastError());
++
++    task = AvSetMmThreadCharacteristicsW(L"Pro Audio", &index);
++    ok(task != NULL, "AvSetMmThreadCharacteristicsW failed, error %lu.\n", GetLastError());
++
++    /* MMCSS raises the thread above the normal band. */
++    prio = GetThreadPriority(GetCurrentThread());
++    ok(prio == THREAD_PRIORITY_TIME_CRITICAL || broken(prio == THREAD_PRIORITY_ABOVE_NORMAL),
++            "Unexpected priority %d.\n", prio);
++
++    ret = AvSetMmThreadPriority(task, AVRT_PRIORITY_HIGH);
++    ok(ret, "AvSetMmThreadPriority failed, error %lu.\n", GetLastError());
++
++    ret = AvRevertMmThreadCharacteristics(task);
++    ok(ret, "AvRevertMmThreadCharacteristics failed, error %lu.\n", GetLastError());
++
++    prio = GetThreadPriority(GetCurrentThread());
++    ok(prio == THREAD_PRIORITY_ABOVE_NORMAL, "Unexpected priority %d.\n", prio);
++
++    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
++}
++
++START_TEST(avrt)
++{
++    test_thread_characteristics();
++}
