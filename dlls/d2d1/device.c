@@ -998,7 +998,9 @@ static void d2d_stroke_join_constants(const struct d2d_stroke_style *style, stru
     D2D1_LINE_JOIN line_join = style ? style->desc.lineJoin : D2D1_LINE_JOIN_MITER;
     float miter_limit = style ? max(style->desc.miterLimit, 1.0f) : 10.0f;
 
-    join->z = join->w = 0.0f;
+    join->z = 0.0f;
+    /* Start cap + 4 · end cap; without a stroke style both are flat. */
+    join->w = style ? style->desc.startCap + 4.0f * style->desc.endCap : 0.0f;
     switch (line_join)
     {
         case D2D1_LINE_JOIN_MITER_OR_BEVEL:
@@ -1010,10 +1012,10 @@ static void d2d_stroke_join_constants(const struct d2d_stroke_style *style, stru
             join->y = 1.0f;
             break;
         case D2D1_LINE_JOIN_ROUND:
-            /* Not drawn round yet; clamping at 1 keeps the join within the round
-             * join's extent. */
+            /* A bevel, with the arc drawn around it. */
             join->x = 1.0f;
-            join->y = 0.0f;
+            join->y = 1.0f;
+            join->z = 1.0f;
             break;
         default:
             join->x = miter_limit;
@@ -1145,12 +1147,8 @@ static void STDMETHODCALLTYPE d2d_device_context_DrawGeometry(ID2D1DeviceContext
 
     if (stroke_style_impl)
     {
-        if (stroke_style_impl->desc.dashStyle != D2D1_DASH_STYLE_SOLID
-                || stroke_style_impl->desc.startCap != D2D1_CAP_STYLE_FLAT
-                || stroke_style_impl->desc.endCap != D2D1_CAP_STYLE_FLAT)
-            FIXME("Ignoring dashes and caps of stroke style %p.\n", stroke_style);
-        if (stroke_style_impl->desc.lineJoin == D2D1_LINE_JOIN_ROUND)
-            FIXME("Drawing round joins of stroke style %p as clamped miters.\n", stroke_style);
+        if (stroke_style_impl->desc.dashStyle != D2D1_DASH_STYLE_SOLID)
+            FIXME("Ignoring dashes of stroke style %p.\n", stroke_style);
         if (stroke_style_impl->desc.transformType == D2D1_STROKE_TRANSFORM_TYPE_FIXED)
             stroke_width /= context->drawing_state.transform.m11;
     }
@@ -3889,6 +3887,50 @@ static const char shape_vs_code_outline[] =
     " *   q⃑ᵢ = q̂ₚᵣₑᵥ⊥ + tan(½θ) · -q̂ₚᵣₑᵥ\n"
     " *   θ  = ∠PₚᵣₑᵥP₀Pₙₑₓₜ\n"
     " *   q⃑ₚᵣₑᵥ = P₀ - Pₚᵣₑᵥ */\n"
+    "/* Vertices of round joins and line caps carry a marker in the length of\n"
+    " * \"prev\": [2, 3] for a point on a round join's arc, [4, 5] and [6, 7] for a\n"
+    " * point on a start or end cap, 10 for the centre of either. The fraction is\n"
+    " * the point's place along the arc or cap. They collapse onto the centre\n"
+    " * unless the stroke style asks for that join or cap. stroke_join.z is\n"
+    " * non-zero for round joins; stroke_join.w is start cap + 4 · end cap. */\n"
+    "float2 outline_extra(float2 a, float2 b, float m)\n"
+    "{\n"
+    "    float2 n0, n1, w;\n"
+    "    float c, s, t, r;\n"
+    "\n"
+    "    if (m > 9.5f)\n"
+    "        return float2(0.0f, 0.0f);\n"
+    "    if (m < 3.5f)\n"
+    "    {\n"
+    "        if (stroke_join.z == 0.0f)\n"
+    "            return float2(0.0f, 0.0f);\n"
+    "        /* From the outer edge of the incoming segment a⃑ to that of the outgoing\n"
+    "         * one b⃑; a reversal turns through a⃑. */\n"
+    "        s = a.x * b.y - a.y * b.x;\n"
+    "        n0 = s > 0.0f ? float2(a.y, -a.x) : float2(-a.y, a.x);\n"
+    "        n1 = s > 0.0f ? float2(b.y, -b.x) : float2(-b.y, b.x);\n"
+    "        c = clamp(dot(n0, n1), -1.0f, 1.0f);\n"
+    "        w = abs(s) > 1e-4f ? normalize(n1 - c * n0) : a;\n"
+    "        t = (m - 2.0f) * acos(c);\n"
+    "        return n0 * cos(t) + w * sin(t);\n"
+    "    }\n"
+    "\n"
+    "    /* A cap at angle t from the outward direction a⃑, in half stroke widths:\n"
+    "     * flat 0, square to the edge of a unit square, round 1, triangle to the\n"
+    "     * tip's edges. */\n"
+    "    c = m < 5.5f ? fmod(stroke_join.w, 4.0f) : floor(stroke_join.w / 4.0f);\n"
+    "    t = (m - (m < 5.5f ? 4.0f : 6.0f) - 0.5f) * 3.14159265f;\n"
+    "    if (c == 1.0f)\n"
+    "        r = 1.0f / max(cos(t), abs(sin(t)));\n"
+    "    else if (c == 2.0f)\n"
+    "        r = 1.0f;\n"
+    "    else if (c == 3.0f)\n"
+    "        r = 1.0f / (cos(t) + abs(sin(t)));\n"
+    "    else\n"
+    "        r = 0.0f;\n"
+    "    return r * (cos(t) * a + sin(t) * float2(-a.y, a.x));\n"
+    "}\n"
+    "\n"
     "void main(float2 position : POSITION, float2 prev : PREV, float2 next : NEXT, out struct output o)\n"
     "{\n"
     "    float2 q_prev, q_next, v_p, q_i;\n"
@@ -3901,19 +3943,26 @@ static const char shape_vs_code_outline[] =
     "    q_prev = normalize(mul(geom, prev));\n"
     "    q_next = normalize(mul(geom, next));\n"
     "\n"
-    "    /* tan(½θ) = sin(θ) / (1 + cos(θ))\n"
-    "     *         = (q̂ₚᵣₑᵥ⊥ · q̂ₙₑₓₜ) / (1 + (q̂ₚᵣₑᵥ · q̂ₙₑₓₜ)) */\n"
-    "    v_p = float2(-q_prev.y, q_prev.x);\n"
-    "    l = -dot(v_p, q_next) / (1.0f + dot(q_prev, q_next));\n"
-    "    q_i = l * q_prev + v_p;\n"
+    "    if (length(prev) > 1.5f)\n"
+    "    {\n"
+    "        q_i = outline_extra(q_prev, q_next, length(prev));\n"
+    "    }\n"
+    "    else\n"
+    "    {\n"
+    "        /* tan(½θ) = sin(θ) / (1 + cos(θ))\n"
+    "         *         = (q̂ₚᵣₑᵥ⊥ · q̂ₙₑₓₜ) / (1 + (q̂ₚᵣₑᵥ · q̂ₙₑₓₜ)) */\n"
+    "        v_p = float2(-q_prev.y, q_prev.x);\n"
+    "        l = -dot(v_p, q_next) / (1.0f + dot(q_prev, q_next));\n"
+    "        q_i = l * q_prev + v_p;\n"
     "\n"
-    "    /* |q⃑ᵢ| is the miter length in half stroke widths; it is 1 for vertices on\n"
-    "     * the stroke's edge and only exceeds it at a miter tip. Past the miter\n"
-    "     * limit, either clamp the tip to the limit along the miter, or move it to\n"
-    "     * the bevel between the two edges, at 1 / |q⃑ᵢ|. */\n"
-    "    l = length(q_i);\n"
-    "    if (l > stroke_join.x)\n"
-    "        q_i *= stroke_join.y != 0.0f ? 1.0f / (l * l) : stroke_join.x / l;\n"
+    "        /* |q⃑ᵢ| is the miter length in half stroke widths; it is 1 for vertices on\n"
+    "         * the stroke's edge and only exceeds it at a miter tip. Past the miter\n"
+    "         * limit, either clamp the tip to the limit along the miter, or move it to\n"
+    "         * the bevel between the two edges, at 1 / |q⃑ᵢ|. */\n"
+    "        l = length(q_i);\n"
+    "        if (l > stroke_join.x)\n"
+    "            q_i *= stroke_join.y != 0.0f ? 1.0f / (l * l) : stroke_join.x / l;\n"
+    "    }\n"
     "\n"
     "    o.b = float4(0.0, 0.0, 0.0, 0.0);\n"
     "\n"
