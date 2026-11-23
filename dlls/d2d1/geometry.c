@@ -3005,6 +3005,9 @@ static BOOL d2d_path_geometry_add_figure(struct d2d_geometry *geometry)
     return TRUE;
 }
 
+static BOOL d2d_geometry_outline_add_round_join(struct d2d_geometry *geometry,
+        const D2D1_POINT_2F *prev, const D2D1_POINT_2F *p0, const D2D1_POINT_2F *next);
+
 static BOOL d2d_geometry_outline_add_join(struct d2d_geometry *geometry,
         const D2D1_POINT_2F *prev, const D2D1_POINT_2F *p0, const D2D1_POINT_2F *next)
 {
@@ -3082,7 +3085,73 @@ static BOOL d2d_geometry_outline_add_join(struct d2d_geometry *geometry,
     }
     geometry->outline.face_count += 2;
 
+    return d2d_geometry_outline_add_round_join(geometry, prev, p0, next);
+}
+
+/* Vertices that only the outline shader's stroke style turns into a round join or
+ * a line cap; see outline_extra() in the shader. The length of "prev" marks them. */
+static BOOL d2d_geometry_outline_add_fan(struct d2d_geometry *geometry, const D2D1_POINT_2F *p0,
+        const D2D1_POINT_2F *dir, const D2D1_POINT_2F *next, float marker, unsigned int count)
+{
+    struct d2d_outline_vertex *v;
+    struct d2d_face *f;
+    size_t base_idx;
+    unsigned int i;
+    float l;
+
+    if (!d2d_array_reserve((void **)&geometry->outline.vertices, &geometry->outline.vertices_size,
+            geometry->outline.vertex_count + count + 2, sizeof(*geometry->outline.vertices)))
+    {
+        ERR("Failed to grow outline vertices array.\n");
+        return FALSE;
+    }
+    base_idx = geometry->outline.vertex_count;
+    v = &geometry->outline.vertices[base_idx];
+
+    if (!d2d_array_reserve((void **)&geometry->outline.faces, &geometry->outline.faces_size,
+            geometry->outline.face_count + count, sizeof(*geometry->outline.faces)))
+    {
+        ERR("Failed to grow outline faces array.\n");
+        return FALSE;
+    }
+    f = &geometry->outline.faces[geometry->outline.face_count];
+
+    d2d_outline_vertex_set(&v[0], p0->x, p0->y, 10.0f * dir->x, 10.0f * dir->y, next->x, next->y);
+    for (i = 0; i <= count; ++i)
+    {
+        l = marker + (float)i / count;
+        d2d_outline_vertex_set(&v[i + 1], p0->x, p0->y, l * dir->x, l * dir->y, next->x, next->y);
+        if (i)
+            d2d_face_set(&f[i - 1], base_idx, base_idx + i, base_idx + i + 1);
+    }
+    geometry->outline.vertex_count += count + 2;
+    geometry->outline.face_count += count;
+
     return TRUE;
+}
+
+/* The arc of a round join, around the outer side of the corner. Below 15° it
+ * would differ from the bevel by under 1% of the stroke width, so smooth curves
+ * get none. */
+static BOOL d2d_geometry_outline_add_round_join(struct d2d_geometry *geometry,
+        const D2D1_POINT_2F *prev, const D2D1_POINT_2F *p0, const D2D1_POINT_2F *next)
+{
+    D2D1_POINT_2F in = {-prev->x, -prev->y};
+    float angle = acosf(max(-1.0f, min(1.0f, d2d_point_dot(&in, next))));
+
+    if (angle < 15.0f * M_PI / 180.0f)
+        return TRUE;
+    return d2d_geometry_outline_add_fan(geometry, p0, &in, next, 2.0f, ceilf(angle / (M_PI / 8.0f)));
+}
+
+/* A start or end cap, as 16 pieces between -90° and 90° from the outward
+ * direction, so a square cap's corners at ±45° are exact. */
+static BOOL d2d_geometry_outline_add_cap(struct d2d_geometry *geometry,
+        const D2D1_POINT_2F *p0, const D2D1_POINT_2F *outward, BOOL end)
+{
+    if (!outward->x && !outward->y)
+        return TRUE;
+    return d2d_geometry_outline_add_fan(geometry, p0, outward, outward, end ? 6.0f : 4.0f, 16);
 }
 
 static BOOL d2d_geometry_outline_add_line_segment(struct d2d_geometry *geometry,
@@ -3320,6 +3389,19 @@ static BOOL d2d_geometry_add_figure_outline(struct d2d_geometry *geometry,
             }
         }
 
+        if (!i && figure_end != D2D1_FIGURE_END_CLOSED)
+        {
+            D2D1_POINT_2F outward;
+
+            d2d_point_subtract(&outward, p0, next);
+            d2d_point_normalise(&outward);
+            if (!d2d_geometry_outline_add_cap(geometry, p0, &outward, FALSE))
+            {
+                ERR("Failed to add start cap.\n");
+                return FALSE;
+            }
+        }
+
         if (i || figure_end == D2D1_FIGURE_END_CLOSED)
         {
             D2D1_POINT_2F q_next, q_prev;
@@ -3341,6 +3423,19 @@ static BOOL d2d_geometry_add_figure_outline(struct d2d_geometry *geometry,
 
         p0 = p1;
         prev = next_prev;
+    }
+
+    if (figure_end != D2D1_FIGURE_END_CLOSED)
+    {
+        D2D1_POINT_2F outward;
+
+        d2d_point_subtract(&outward, p0, prev);
+        d2d_point_normalise(&outward);
+        if (!d2d_geometry_outline_add_cap(geometry, p0, &outward, TRUE))
+        {
+            ERR("Failed to add end cap.\n");
+            return FALSE;
+        }
     }
 
     return TRUE;

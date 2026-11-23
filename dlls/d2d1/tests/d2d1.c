@@ -7940,6 +7940,112 @@ static unsigned int count_lit_pixels(struct resource_readback *rb, const RECT *r
     return count;
 }
 
+static BOOL is_pixel_lit(struct resource_readback *rb, unsigned int x, unsigned int y)
+{
+    RECT r = {x, y, x + 1, y + 1};
+
+    return !!count_lit_pixels(rb, &r);
+}
+
+static void test_stroke_round_join_and_caps(BOOL d3d11)
+{
+    /* A 40 pixel wide stroke from (100, 100) right to (300, 100), then down to
+     * (300, 300). (307, 82) is inside a round join's arc and the miter but outside
+     * the bevel and outside a miter clamped at one half width;
+     * (318, 82) is inside the miter only. At the start, (90, 100) is past a flat
+     * cap, (85, 85) is inside only a square cap, and (90, 88) is inside a square
+     * or round cap but outside a triangle's edge. (300, 310) is past the end. */
+    static const struct
+    {
+        D2D1_LINE_JOIN join;
+        D2D1_CAP_STYLE cap;
+        BOOL arc, miter_tip, cap_tip, cap_corner, cap_side;
+    }
+    tests[] =
+    {
+        {D2D1_LINE_JOIN_MITER, D2D1_CAP_STYLE_FLAT,     TRUE,  TRUE,  FALSE, FALSE, FALSE},
+        {D2D1_LINE_JOIN_BEVEL, D2D1_CAP_STYLE_FLAT,     FALSE, FALSE, FALSE, FALSE, FALSE},
+        {D2D1_LINE_JOIN_ROUND, D2D1_CAP_STYLE_SQUARE,   TRUE,  FALSE, TRUE,  TRUE,  TRUE},
+        {D2D1_LINE_JOIN_ROUND, D2D1_CAP_STYLE_ROUND,    TRUE,  FALSE, TRUE,  FALSE, TRUE},
+        {D2D1_LINE_JOIN_ROUND, D2D1_CAP_STYLE_TRIANGLE, TRUE,  FALSE, TRUE,  FALSE, FALSE},
+    };
+    D2D1_STROKE_STYLE_PROPERTIES desc;
+    struct d2d1_test_context ctx;
+    ID2D1SolidColorBrush *brush;
+    struct resource_readback rb;
+    ID2D1PathGeometry *geometry;
+    ID2D1StrokeStyle *style;
+    ID2D1GeometrySink *sink;
+    ID2D1RenderTarget *rt;
+    D2D1_COLOR_F color;
+    D2D1_POINT_2F point;
+    unsigned int i;
+    HRESULT hr;
+
+    if (!init_test_context(&ctx, d3d11))
+        return;
+    rt = ctx.rt;
+
+    hr = ID2D1Factory_CreatePathGeometry(ctx.factory, &geometry);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    hr = ID2D1PathGeometry_Open(geometry, &sink);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    set_point(&point, 100.0f, 100.0f);
+    ID2D1GeometrySink_BeginFigure(sink, point, D2D1_FIGURE_BEGIN_HOLLOW);
+    set_point(&point, 300.0f, 100.0f);
+    ID2D1GeometrySink_AddLine(sink, point);
+    set_point(&point, 300.0f, 300.0f);
+    ID2D1GeometrySink_AddLine(sink, point);
+    ID2D1GeometrySink_EndFigure(sink, D2D1_FIGURE_END_OPEN);
+    hr = ID2D1GeometrySink_Close(sink);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    ID2D1GeometrySink_Release(sink);
+
+    set_color(&color, 1.0f, 1.0f, 1.0f, 1.0f);
+    hr = ID2D1RenderTarget_CreateSolidColorBrush(rt, &color, NULL, &brush);
+    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+    ID2D1RenderTarget_SetAntialiasMode(rt, D2D1_ANTIALIAS_MODE_ALIASED);
+
+    for (i = 0; i < ARRAY_SIZE(tests); ++i)
+    {
+        winetest_push_context("Test %u", i);
+
+        desc.startCap = tests[i].cap;
+        desc.endCap = tests[i].cap;
+        desc.dashCap = D2D1_CAP_STYLE_FLAT;
+        desc.lineJoin = tests[i].join;
+        desc.miterLimit = 10.0f;
+        desc.dashStyle = D2D1_DASH_STYLE_SOLID;
+        desc.dashOffset = 0.0f;
+        hr = ID2D1Factory_CreateStrokeStyle(ctx.factory, &desc, NULL, 0, &style);
+        ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+
+        ID2D1RenderTarget_BeginDraw(rt);
+        set_color(&color, 0.0f, 0.0f, 0.0f, 1.0f);
+        ID2D1RenderTarget_Clear(rt, &color);
+        ID2D1RenderTarget_DrawGeometry(rt, (ID2D1Geometry *)geometry, (ID2D1Brush *)brush, 40.0f, style);
+        hr = ID2D1RenderTarget_EndDraw(rt, NULL, NULL);
+        ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
+
+        get_surface_readback(&ctx, &rb);
+        ok(is_pixel_lit(&rb, 200, 100), "The stroke was not drawn.\n");
+        ok(is_pixel_lit(&rb, 307, 82) == tests[i].arc, "Unexpected pixel inside the arc.\n");
+        ok(is_pixel_lit(&rb, 318, 82) == tests[i].miter_tip, "Unexpected pixel inside the miter.\n");
+        ok(is_pixel_lit(&rb, 90, 100) == tests[i].cap_tip, "Unexpected pixel past the start.\n");
+        ok(is_pixel_lit(&rb, 85, 85) == tests[i].cap_corner, "Unexpected pixel at the cap corner.\n");
+        ok(is_pixel_lit(&rb, 90, 88) == tests[i].cap_side, "Unexpected pixel at the cap side.\n");
+        ok(is_pixel_lit(&rb, 300, 310) == tests[i].cap_tip, "Unexpected pixel past the end.\n");
+        release_resource_readback(&rb);
+
+        ID2D1StrokeStyle_Release(style);
+        winetest_pop_context();
+    }
+
+    ID2D1SolidColorBrush_Release(brush);
+    ID2D1PathGeometry_Release(geometry);
+    release_test_context(&ctx);
+}
+
 static void test_stroke_line_join(BOOL d3d11)
 {
     static const struct
@@ -18925,6 +19031,7 @@ START_TEST(d2d1)
     queue_test(test_gradient);
     queue_test(test_draw_geometry);
     queue_test(test_stroke_line_join);
+    queue_test(test_stroke_round_join_and_caps);
     queue_test(test_stroke_cubic_bezier);
     queue_test(test_fill_geometry);
     queue_test(test_wic_gdi_interop);
