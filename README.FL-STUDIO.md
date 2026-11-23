@@ -1,22 +1,22 @@
 # Wine for FL Studio and its plugins
 
-This branch is Wine 11.19 plus the fixes needed to run FL Studio 2026 and common
+This branch is Wine 11.22 plus the fixes needed to run FL Studio 2026 and common
 Windows plugins (JUCE 7 and 8 editors, Serum, WebView2-based apps, licence managers)
-on Linux. Each fix is one commit on top of the `wine-11.19` tag, so a single fix can be
+on Linux. Each fix is one commit on top of the `wine-11.22` tag, so a single fix can be
 read, reverted or cherry-picked on its own:
 
 ```sh
-git log --reverse wine-11.19..fl-studio
-git format-patch wine-11.19..fl-studio     # one .patch file per fix
+git log --reverse wine-11.22..fl-studio-11.22
+git format-patch wine-11.22..fl-studio-11.22     # one .patch file per fix
 ```
 
-Signed tags named `fl-studio-11.19-N` mark tested states of the branch.
+Signed tags named `fl-studio-11.22-N` mark tested states of the branch. The previous
+base, Wine 11.19, stays on the `fl-studio` branch and its `fl-studio-11.19-N` tags.
 
 ## The fixes
 
 | Commit subject                                                                               | What it fixes                                                                                                                                                         |
 | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| crypt32: Preserve authenticated attribute order when verifying signatures                    | FL Studio's startup check "The validity of the program could not be verified" (Wine bug 60273). From WineHQ MR !11824 by Michael Nelson, merged upstream after 11.19. |
 | win32u: Re-present offscreen client surfaces after window updates                            | OpenGL plugin GUIs flickering. From [Audion](https://github.com/ongohamza/Audion) by ongohamza.                                                                       |
 | win32u: Do not present client surfaces while holding the user lock                           | A deadlock in the commit above when a Direct2D/Direct3D plugin window is dragged.                                                                                     |
 | gdi32: Add opt-in protection against malformed DeleteObject calls, plus Always enable it     | Effectrix crashing. First commit from Audion.                                                                                                                         |
@@ -30,10 +30,13 @@ Signed tags named `fl-studio-11.19-N` mark tested states of the branch.
 | wbemprox: Add MSFT_NetAdapter                                                                | wyDay TurboActivate failing with "Enable the network adapters" (error 28).                                                                                            |
 | d2d1: Fix stroked joins and curves                                                           | Stray spikes and slabs on stroked Direct2D paths, such as the spectrum line in Mastering The Mix RESO.                                                                |
 | winex11.drv: Do not raise a window that is activated again                                   | FL's submenus (View → Toolbars) and their parent menu vanishing in a Wine virtual desktop while still taking clicks.                                                |
+| dwrite: Implement IDWriteFontSet::GetMatchingFonts() for a family name                       | An error where Windows returns the closest fonts of a family (FL Studio asks at startup).                                                                           |
+| avrt: Raise the thread priority for multimedia tasks                                         | FL's "Pro Audio" mixing threads running at normal priority; they now get Wine's highest.                                                                            |
+| d2d1: Draw round joins and line caps                                                         | Round joins drawn as clamped miters and line caps ignored on Direct2D strokes.                                                                                      |
 
 ## Patch files
 
-`patches/` holds the same fixes as plain diffs for applying to a stock Wine 11.19
+`patches/` holds the same fixes as plain diffs for applying to a stock Wine 11.22
 source tree without git. Apply them in number order from the top of the tree:
 
 ```sh
@@ -41,9 +44,10 @@ for p in patches/[01][0-9]-*.patch; do patch -p1 < "$p"; done
 ```
 
 `patches/audion-flicker-fix.patch` is the win32u user-lock fix. It goes on top of
-Audion's flicker patch, so apply it only after that one. Three commits on the branch
-have no file here: the crypt32 fix (upstream in Wine after 11.19) and Audion's two
-patches (flicker and DeleteObject), which come from the Audion project.
+Audion's flicker patch, so apply it only after that one. Two commits on the branch
+have no file here: Audion's two patches (flicker and DeleteObject), which come from the
+Audion project. The crypt32 fix that 11.19 needed for FL Studio's startup check is part
+of Wine since 11.21 (merge request !11824), so this branch no longer carries it.
 
 ## Building
 

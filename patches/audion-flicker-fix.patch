@@ -1,0 +1,21 @@
+win32u: fix for Audion's OpenGL-flicker patch: don't present client surfaces under the user lock (deadlock when dragging D2D/D3D windows).
+Applies to Wine 11.22. LGPL-2.1-or-later.
+
+diff --git a/dlls/win32u/dce.c b/dlls/win32u/dce.c
+index 4feaaa3..74c5f66 100644
+--- a/dlls/win32u/dce.c
++++ b/dlls/win32u/dce.c
+@@ -749,7 +749,12 @@ void window_surface_set_shape( struct window_surface *surface, HRGN shape_region
+ 
+     window_surface_unlock( surface );
+ 
+-    window_surface_flush( surface );
++    /* Called from update_surface_region() with the user lock held: don't present
++     * client surfaces from here, the driver's present takes its own window data
++     * lock, which the driver holds while calling back into win32u (lock order
++     * inversion, deadlocks window moves against window creation/destruction on
++     * other threads). */
++    window_surface_flush_internal( surface, NULL );
+ }
+ 
+ /*******************************************************************
