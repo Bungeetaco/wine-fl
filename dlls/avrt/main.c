@@ -54,9 +54,33 @@ HANDLE WINAPI AvSetMmThreadCharacteristicsA(const char *name, DWORD *index)
     return ret;
 }
 
+struct mm_task
+{
+    DWORD thread_id;
+    int old_priority;
+};
+
+/* MMCSS moves the thread into the real-time priority band (16-31). Wine caps
+   thread priorities at 15 and maps them to Unix niceness when RLIMIT_NICE
+   allows, so time-critical is the closest it can get. */
+static HANDLE set_mm_thread(void)
+{
+    struct mm_task *task;
+
+    if (!(task = malloc(sizeof(*task))))
+    {
+        SetLastError(ERROR_OUTOFMEMORY);
+        return NULL;
+    }
+    task->thread_id = GetCurrentThreadId();
+    task->old_priority = GetThreadPriority(GetCurrentThread());
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    return task;
+}
+
 HANDLE WINAPI AvSetMmThreadCharacteristicsW(const WCHAR *name, DWORD *index)
 {
-    FIXME("(%s,%p): stub\n", debugstr_w(name), index);
+    TRACE("(%s,%p)\n", debugstr_w(name), index);
 
     if (!name)
     {
@@ -70,7 +94,7 @@ HANDLE WINAPI AvSetMmThreadCharacteristicsW(const WCHAR *name, DWORD *index)
         return NULL;
     }
 
-    return (HANDLE)0x12345678;
+    return set_mm_thread();
 }
 
 BOOL WINAPI AvQuerySystemResponsiveness(HANDLE AvrtHandle, ULONG *value)
@@ -81,13 +105,40 @@ BOOL WINAPI AvQuerySystemResponsiveness(HANDLE AvrtHandle, ULONG *value)
 
 BOOL WINAPI AvRevertMmThreadCharacteristics(HANDLE AvrtHandle)
 {
-    FIXME("(%p): stub\n", AvrtHandle);
+    struct mm_task *task = AvrtHandle;
+    HANDLE thread;
+
+    TRACE("(%p)\n", AvrtHandle);
+
+    if (!task)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    if (task->thread_id == GetCurrentThreadId())
+        SetThreadPriority(GetCurrentThread(), task->old_priority);
+    else if ((thread = OpenThread(THREAD_SET_LIMITED_INFORMATION, FALSE, task->thread_id)))
+    {
+        SetThreadPriority(thread, task->old_priority);
+        CloseHandle(thread);
+    }
+    free(task);
     return TRUE;
 }
 
 BOOL WINAPI AvSetMmThreadPriority(HANDLE AvrtHandle, AVRT_PRIORITY prio)
 {
-    FIXME("(%p)->(%u) stub\n", AvrtHandle, prio);
+    TRACE("(%p)->(%u)\n", AvrtHandle, prio);
+
+    if (!AvrtHandle)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+
+    /* Every MMCSS priority is above what Wine can express; the thread already
+       runs at the highest priority Wine has. */
     return TRUE;
 }
 
@@ -117,7 +168,7 @@ HANDLE WINAPI AvSetMmMaxThreadCharacteristicsA(const char *task1, const char *ta
 
 HANDLE WINAPI AvSetMmMaxThreadCharacteristicsW(const WCHAR *task1, const WCHAR *task2, DWORD *index)
 {
-    FIXME("(%s,%s,%p): stub\n", debugstr_w(task1), debugstr_w(task2), index);
+    TRACE("(%s,%s,%p)\n", debugstr_w(task1), debugstr_w(task2), index);
 
     if (!task1 || task2)
     {
@@ -131,5 +182,5 @@ HANDLE WINAPI AvSetMmMaxThreadCharacteristicsW(const WCHAR *task1, const WCHAR *
         return NULL;
     }
 
-    return (HANDLE)0x12345678;
+    return set_mm_thread();
 }
