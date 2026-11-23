@@ -29,6 +29,7 @@ Signed tags named `fl-studio-11.19-N` mark tested states of the branch.
 | dwrite: Treat missing text from the source as the end of the text                            | A crash in apps whose text source returns no text one character early (Mastering The Mix Installer Manager).                                                          |
 | wbemprox: Add MSFT_NetAdapter                                                                | wyDay TurboActivate failing with "Enable the network adapters" (error 28).                                                                                            |
 | d2d1: Fix stroked joins and curves                                                           | Stray spikes and slabs on stroked Direct2D paths, such as the spectrum line in Mastering The Mix RESO.                                                                |
+| winex11.drv: Do not raise a window that is activated again                                   | FL's submenus (View → Toolbars) and their parent menu vanishing in a Wine virtual desktop while still taking clicks.                                                |
 
 ## Patch files
 
