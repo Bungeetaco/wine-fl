@@ -1,0 +1,8 @@
+# PipeASIO since v1.3.0 needs libpipewire-0.3 >= 1.4.2, which Debian 13 ships. It builds
+# against the Wine staged by the Ubuntu 22.04 container (see build.sh).
+FROM debian:13
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential gcc-mingw-w64 g++-mingw-w64 pkg-config git cmake ca-certificates \
+        libpipewire-0.3-dev libspa-0.2-dev \
+    && rm -rf /var/lib/apt/lists/*

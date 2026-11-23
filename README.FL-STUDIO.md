@@ -49,6 +49,21 @@ have no file here: Audion's two patches (flicker and DeleteObject), which come f
 Audion project. The crypt32 fix that 11.19 needed for FL Studio's startup check is part
 of Wine since 11.21 (merge request !11824), so this branch no longer carries it.
 
+## Installer
+
+`installer/install-fl-studio.sh` sets up FL Studio on this Wine without building it: it
+installs your distribution's runtime libraries (asking before it uses `sudo`), downloads
+the prebuilt tarball from this repository's releases and checks its SHA-256, creates the
+prefix with Wine Mono and the Microsoft C++ runtime fix, applies the WebView2 settings,
+runs the FL Studio installer you downloaded, registers PipeASIO, and adds a launcher and
+menu entries. Everything except the libraries goes under your home folder. Run it with
+`--help` for the options, `--dry-run` to see each step first, or `--uninstall`.
+
+The prebuilt tarball is built by `installer/build/build.sh`: Wine in an Ubuntu 22.04
+container (glibc 2.35), PipeASIO v1.7.0 in a Debian 13 container, because it needs
+PipeWire 1.4.2 or newer. PipeASIO therefore needs glibc 2.38 and PipeWire 1.4.2 at run
+time; the installer skips it on older systems.
+
 ## Building
 
 Build out of tree and install into a private prefix, so nothing else on the system uses
