@@ -10809,6 +10809,70 @@ static void test_font_download_queue(void)
     ok(ref == 0, "factory not released, %lu\n", ref);
 }
 
+static void test_fontset_GetMatchingFonts(void)
+{
+    static const DWRITE_FONT_WEIGHT weights[] = { DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_BOLD };
+    IDWriteFontSet *fontset, *matched;
+    IDWriteFontFaceReference *ref;
+    IDWriteFactory3 *factory;
+    IDWriteFontFace3 *face;
+    unsigned int i;
+    HRESULT hr;
+
+    if (!(factory = create_factory_iid(&IID_IDWriteFactory3)))
+    {
+        win_skip("IDWriteFontSet is not supported.\n");
+        return;
+    }
+
+    hr = IDWriteFactory3_GetSystemFontSet(factory, &fontset);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+
+    hr = IDWriteFontSet_GetMatchingFonts_1(fontset, L"No such font family", DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, &matched);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    if (FAILED(hr))
+    {
+        IDWriteFontSet_Release(fontset);
+        IDWriteFactory3_Release(factory);
+        return;
+    }
+    ok(!IDWriteFontSet_GetFontCount(matched), "Unexpected count %u.\n", IDWriteFontSet_GetFontCount(matched));
+    IDWriteFontSet_Release(matched);
+
+    for (i = 0; i < ARRAY_SIZE(weights); ++i)
+    {
+        winetest_push_context("weight %d", weights[i]);
+
+        hr = IDWriteFontSet_GetMatchingFonts_1(fontset, L"tahoma", weights[i], DWRITE_FONT_STRETCH_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL, &matched);
+        ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+        if (!IDWriteFontSet_GetFontCount(matched))
+        {
+            skip("Tahoma is not installed.\n");
+            IDWriteFontSet_Release(matched);
+            winetest_pop_context();
+            break;
+        }
+        ok(IDWriteFontSet_GetFontCount(matched) >= 2, "Unexpected count %u.\n", IDWriteFontSet_GetFontCount(matched));
+
+        /* The closest match comes first. */
+        hr = IDWriteFontSet_GetFontFaceReference(matched, 0, &ref);
+        ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+        hr = IDWriteFontFaceReference_CreateFontFace(ref, &face);
+        ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+        ok(IDWriteFontFace3_GetWeight(face) == weights[i], "Unexpected weight %d.\n", IDWriteFontFace3_GetWeight(face));
+
+        IDWriteFontFace3_Release(face);
+        IDWriteFontFaceReference_Release(ref);
+        IDWriteFontSet_Release(matched);
+        winetest_pop_context();
+    }
+
+    IDWriteFontSet_Release(fontset);
+    IDWriteFactory3_Release(factory);
+}
+
 START_TEST(font)
 {
     IDWriteFactory *factory;
@@ -10835,6 +10899,7 @@ START_TEST(font)
     test_GetFontFromFontFace();
     test_GetFirstMatchingFont();
     test_GetMatchingFonts();
+    test_fontset_GetMatchingFonts();
     test_GetInformationalStrings();
     test_GetGdiInterop();
     test_CreateFontFaceFromHdc();
