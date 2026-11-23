@@ -461,9 +461,9 @@ static inline BOOL can_activate_window( HWND hwnd )
 /**********************************************************************
  *              set_input_focus
  *
- * Try to force focus for embedded or non-managed windows.
+ * Try to force focus for embedded or non-managed windows, raising the window if requested.
  */
-static void set_input_focus( struct x11drv_win_data *data )
+static void set_input_focus( struct x11drv_win_data *data, BOOL raise )
 {
     XWindowChanges changes;
     DWORD timestamp;
@@ -478,8 +478,11 @@ static void set_input_focus( struct x11drv_win_data *data )
         timestamp = CurrentTime;
 
     /* Set X focus and install colormap */
-    changes.stack_mode = Above;
-    XConfigureWindow( data->display, data->whole_window, CWStackMode, &changes );
+    if (raise)
+    {
+        changes.stack_mode = Above;
+        XConfigureWindow( data->display, data->whole_window, CWStackMode, &changes );
+    }
 
     if (data->embedder)
         xembed_request_focus( data->display, data->embedder, timestamp );
@@ -904,7 +907,7 @@ static BOOL X11DRV_MapNotify( HWND hwnd, XEvent *event )
     {
         HWND hwndFocus = get_focus();
         if (hwndFocus && NtUserIsChild( hwnd, hwndFocus ))
-            set_input_focus( data );
+            set_input_focus( data, TRUE );
     }
     release_win_data( data );
     return TRUE;
@@ -1254,7 +1257,9 @@ void X11DRV_ActivateWindow( HWND hwnd, HWND previous )
     {
         if (!data->managed || data->embedder)
         {
-            set_input_focus( data );
+            /* Re-activating the active window (FL Studio does it while a submenu opens)
+             * must not raise it above its owned popups; the Win32 z-order is unchanged. */
+            set_input_focus( data, hwnd != previous );
             flush = TRUE;
         }
         release_win_data( data );
