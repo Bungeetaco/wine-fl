@@ -1,168 +1,139 @@
-## INTRODUCTION
+# wine-fl: Wine for FL Studio and Windows plugins
 
-Wine is a program which allows running Microsoft Windows programs
-(including DOS, Windows 3.x, Win32, and Win64 executables) on Unix.
-It consists of a program loader which loads and executes a Microsoft
-Windows binary, and a library (called Winelib) that implements Windows
-API calls using their Unix, X11 or Mac equivalents.  The library may also
-be used for porting Windows code into native Unix executables.
+wine-fl is a fork of [Wine](https://www.winehq.org) for making music on Linux. It is
+Wine 11.22 plus 18 fixes that FL Studio 2026 and common Windows plugins need: JUCE 7 and
+8 plugin editors, Serum, WebView2-based apps such as FL Cloud and Splice, and licence
+managers.
 
-Wine is free software, released under the GNU LGPL; see the file
-LICENSE for the details.
+FL Studio has no Linux version. Stock Wine 11.22 starts it, but plugin windows flicker,
+freeze or stay black, some plugins crash or hang the host, and some licence checks fail.
+Each fix here removes one of those problems; [The fixes](#the-fixes) lists them.
 
+The repository holds three things:
 
-## QUICK START
+- the Wine source with one commit per fix, on the `fl-studio-11.22` branch;
+- a prebuilt build with PipeASIO v1.7.0 for low-latency audio, on the
+  [releases page](https://git.bungee.systems/bungee/wine-fl/releases);
+- an installer that sets up that build, a Wine prefix and FL Studio under your home
+  folder.
 
-From the top-level directory of the Wine source (which contains this file),
-run:
+The guide
+[FL Studio 2026 on Linux with Windows plugins and iLok Cloud](https://pr1v8.ca/posts/fl-studio-wine-plugins-ilok/)
+explains every step the installer automates, and the reason for each fix.
 
-```
-./configure
-make
-```
+This project is not affiliated with WineHQ or Image-Line. You need your own FL Studio
+installer and licence from Image-Line.
 
-Then either install Wine:
+## Install
 
-```
-make install
-```
+You need an x86_64 Linux system and the FL Studio installer for Windows. The installer
+knows the package names for Arch, Debian, Ubuntu, Linux Mint, Pop!_OS, Fedora, Nobara
+and openSUSE.
 
-Or run Wine directly from the build directory:
+Download `install-fl-studio.sh` from the
+[latest release](https://git.bungee.systems/bungee/wine-fl/releases/latest), read it,
+then run it as your normal user:
 
-```
-./wine notepad
-```
-
-Run programs as `wine program`. For more information and problem
-resolution, read the rest of this file, the Wine man page, and
-especially the wealth of information found at https://www.winehq.org.
-
-
-## REQUIREMENTS
-
-To compile and run Wine, you must have one of the following:
-
-- Linux version 2.6.22 or later
-- FreeBSD 12.4 or later
-- Solaris x86 9 or later
-- NetBSD-current
-- macOS 10.15 or later
-
-As Wine requires kernel-level thread support to run, only the operating
-systems mentioned above are supported.  Other operating systems which
-support kernel threads may be supported in the future.
-
-**FreeBSD info**:
-  See https://wiki.freebsd.org/Wine for more information.
-
-**Solaris info**:
-  You will most likely need to build Wine with the GNU toolchain
-  (gcc, gas, etc.). Warning : installing gas does *not* ensure that it
-  will be used by gcc. Recompiling gcc after installing gas or
-  symlinking cc, as and ld to the gnu tools is said to be necessary.
-
-**NetBSD info**:
-  Make sure you have the USER_LDT, SYSVSHM, SYSVSEM, and SYSVMSG options
-  turned on in your kernel.
-
-**macOS info**:
-  You need Xcode/Xcode Command Line Tools or Apple cctools.
-
-**Supported file systems**:
-  Wine should run on most file systems. A few compatibility problems
-  have also been reported using files accessed through Samba. Also,
-  NTFS does not provide all the file system features needed by some
-  applications.  Using a native Unix file system is recommended.
-
-**Basic requirements**:
-  You need to have the X11 development include files installed
-  (called xorg-dev in Debian and libX11-devel in Red Hat).
-  Of course you also need make (most likely GNU make).
-  You also need flex version 2.5.33 or later and bison.
-
-**Optional support libraries**:
-  Configure will display notices when optional libraries are not found
-  on your system. See https://gitlab.winehq.org/wine/wine/-/wikis/Building-Wine
-  for hints about the packages you should install. On 64-bit
-  platforms, you have to make sure to install the 32-bit versions of
-  these libraries.
-
-
-## COMPILATION
-
-To build Wine, do:
-
-```
-./configure
-make
+```sh
+curl -fLO https://git.bungee.systems/bungee/wine-fl/releases/download/fl-studio-11.22-1/install-fl-studio.sh
+less install-fl-studio.sh
+bash install-fl-studio.sh
 ```
 
-This will build the program "wine" and numerous support libraries/binaries.
-The program "wine" will load and run Windows executables.
-The library "libwine" ("Winelib") can be used to compile and link
-Windows source code under Unix.
+The script sets up FL Studio on this Wine without building it: it
+installs your distribution's runtime libraries (asking before it uses `sudo`), downloads
+the prebuilt tarball from the same release and checks its SHA-256, creates the
+prefix with Wine Mono and the Microsoft C++ runtime fix, applies the WebView2 settings,
+runs the FL Studio installer you downloaded, registers PipeASIO, and adds a launcher and
+menu entries. Everything except the libraries goes under your home folder. Run it with
+`--help` for the options, `--dry-run` to see each step first, or `--uninstall`.
 
-To see compile configuration options, do `./configure --help`.
+The tarball is also signed. To have the installer check the signature as well, import
+the signing key first:
 
-For more information, see https://gitlab.winehq.org/wine/wine/-/wikis/Building-Wine
-
-
-## SETUP
-
-Once Wine has been built correctly, you can do `make install`; this
-will install the wine executable and libraries, the Wine man page, and
-other needed files.
-
-Don't forget to uninstall any conflicting previous Wine installation
-first.  Try either `dpkg -r wine` or `rpm -e wine` or `make uninstall`
-before installing.
-
-Once installed, you can run the `winecfg` configuration tool. See the
-Support area at https://www.winehq.org/ for configuration hints.
-
-
-## RUNNING PROGRAMS
-
-When invoking Wine, you may specify the entire path to the executable,
-or a filename only.
-
-For example, to run Notepad:
-
-```
-wine notepad            (using the search Path as specified in
-wine notepad.exe         the registry to locate the file)
-
-wine c:\\windows\\notepad.exe      (using DOS filename syntax)
-
-wine ~/.wine/drive_c/windows/notepad.exe  (using Unix filename syntax)
-
-wine notepad.exe readme.txt          (calling program with parameters)
+```sh
+curl -fsSL https://git.bungee.systems/bungee.gpg | gpg --import
 ```
 
-Wine is not perfect, so some programs may crash. If that happens you
-will get a crash log that you should attach to your report when filing
-a bug.
+The tarball also works as a Bottles runner, without the installer.
 
+The prebuilt tarball is built by `installer/build/build.sh`: Wine in an Ubuntu 22.04
+container (glibc 2.35), PipeASIO v1.7.0 in a Debian 13 container, because it needs
+PipeWire 1.4.2 or newer. PipeASIO therefore needs glibc 2.38 and PipeWire 1.4.2 at run
+time; the installer skips it on older systems.
 
-## GETTING MORE INFORMATION
+## The fixes
 
-- **WWW**: A great deal of information about Wine is available from WineHQ at
-	https://www.winehq.org/ : various Wine Guides, application database,
-	bug tracking. This is probably the best starting point.
+Each fix is one commit on top of the `wine-11.22` tag, so a single fix can be read,
+reverted or cherry-picked on its own:
 
-- **FAQ**: The Wine FAQ is located at https://gitlab.winehq.org/wine/wine/-/wikis/FAQ
+```sh
+git log --reverse wine-11.22..fl-studio-11.22
+git format-patch wine-11.22..fl-studio-11.22     # one .patch file per fix
+```
 
-- **Wiki**: The Wine Wiki is located at https://gitlab.winehq.org/wine/wine/-/wikis/
+| Commit subject                                                                               | What it fixes                                                                                                                                                         |
+| -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| win32u: Re-present offscreen client surfaces after window updates                            | OpenGL plugin GUIs flickering. From [Audion](https://github.com/ongohamza/Audion) by ongohamza.                                                                       |
+| win32u: Do not present client surfaces while holding the user lock                           | A deadlock in the commit above when a Direct2D/Direct3D plugin window is dragged.                                                                                     |
+| gdi32: Add opt-in protection against malformed DeleteObject calls, plus Always enable it     | Effectrix crashing. First commit from Audion.                                                                                                                         |
+| dxgi: Emulate IDXGIOutput::WaitForVBlank()                                                   | Frozen or black JUCE 7 plugin editors (Wine bug 56799).                                                                                                               |
+| dcomp: Import the Wine Staging v11.19 DirectComposition series                               | JUCE 8 editors that only render through DirectComposition. Wine Staging's series by Zhiyi Zhang (CodeWeavers), without its wineserver part.                           |
+| dxgi: Implement composition swapchains, dcomp: Add a per-process compositor thread           | The rest of DirectComposition support for JUCE 8 (soothe3 and similar).                                                                                               |
+| d2d1: Dedupe triangulation vertices with the CDT comparator                                  | Serum freezing FL (stack overflow triangulating a zero-area shape).                                                                                                   |
+| ntdll, wined3d and d2d1 performance commits                                                  | Slow plugin preset switching (Serum spent seconds per switch in state swaps and lock wake-ups).                                                                       |
+| server, win32u: Keep a top-level surface from flushing over child windows of other processes | WebView2 windows (FL Cloud, Splice) flashing on hover.                                                                                                                |
+| dwrite: Treat missing text from the source as the end of the text                            | A crash in apps whose text source returns no text one character early (Mastering The Mix Installer Manager).                                                          |
+| wbemprox: Add MSFT_NetAdapter                                                                | wyDay TurboActivate failing with "Enable the network adapters" (error 28).                                                                                            |
+| d2d1: Fix stroked joins and curves                                                           | Stray spikes and slabs on stroked Direct2D paths, such as the spectrum line in Mastering The Mix RESO.                                                                |
+| winex11.drv: Do not raise a window that is activated again                                   | FL's submenus (View → Toolbars) and their parent menu vanishing in a Wine virtual desktop while still taking clicks.                                                |
+| dwrite: Implement IDWriteFontSet::GetMatchingFonts() for a family name                       | An error where Windows returns the closest fonts of a family (FL Studio asks at startup).                                                                           |
+| avrt: Raise the thread priority for multimedia tasks                                         | FL's "Pro Audio" mixing threads running at normal priority; they now get Wine's highest.                                                                            |
+| d2d1: Draw round joins and line caps                                                         | Round joins drawn as clamped miters and line caps ignored on Direct2D strokes.                                                                                      |
 
-- **Gitlab**: Wine development is hosted at https://gitlab.winehq.org
+Signed tags named `fl-studio-11.22-N` mark tested states of the branch. The previous
+base, Wine 11.19, stays on the `fl-studio` branch and its `fl-studio-11.19-N` tags.
 
-- **Mailing lists**:
-	There are several mailing lists for Wine users and developers; see
-	https://gitlab.winehq.org/wine/wine/-/wikis/Forums for more
-	information.
+## Patch files
 
-- **Bugs**: Report bugs to Wine Bugzilla at https://bugs.winehq.org
-	Please search the bugzilla database to check whether your
-	problem is already known or fixed before posting a bug report.
+`patches/` holds the same fixes as plain diffs for applying to a stock Wine 11.22
+source tree without git. Apply them in number order from the top of the tree:
 
-- **IRC**: Online help is available at channel `#WineHQ` on irc.libera.chat.
+```sh
+for p in patches/[01][0-9]-*.patch; do patch -p1 < "$p"; done
+```
+
+`patches/audion-flicker-fix.patch` is the win32u user-lock fix. It goes on top of
+Audion's flicker patch, so apply it only after that one. Two commits on the branch
+have no file here: Audion's two patches (flicker and DeleteObject), which come from the
+Audion project. The crypt32 fix that 11.19 needed for FL Studio's startup check is part
+of Wine since 11.21 (merge request !11824), so this branch no longer carries it.
+
+## Building
+
+Build out of tree and install into a private prefix, so nothing else on the system uses
+this Wine:
+
+```sh
+mkdir ../wine-fl-build && cd ../wine-fl-build
+../wine-fl/configure --prefix="$HOME/.local/opt/wine-fl" --enable-archs=x86_64,i386 --disable-tests
+make -j"$(nproc)" && make install
+```
+
+After the first install, update a single DLL by copying it from the build into
+`lib/wine/<arch>-windows/` (or `x86_64-unix/` for Unix libraries) of the install
+prefix. A full `make install` makes the next start update the Wine prefix, which
+replaces Microsoft's msvcp140.dll with Wine's builtin one; plugins protected by PACE
+then fail to load until the Visual C++ runtime is restored.
+
+## Upstream Wine and mirrors
+
+Wine's own README is in [README.WINE.md](README.WINE.md). The `master`, `stable` and
+`oldstable` branches and the `wine-*` tags are unchanged copies of upstream Wine.
+
+The repository lives at <https://git.bungee.systems/bungee/wine-fl>. The copy at
+<https://github.com/Bungeetaco/wine-fl> is a read-only mirror, updated on every push.
+
+## Licence
+
+Wine is licensed under the LGPL 2.1 or later (see `LICENSE`); these changes are too.
