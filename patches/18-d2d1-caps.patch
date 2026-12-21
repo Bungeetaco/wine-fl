@@ -1,5 +1,5 @@
 diff --git a/dlls/d2d1/d2d1_private.h b/dlls/d2d1/d2d1_private.h
-index 8055b5f..b09bee1 100644
+index e947676..1ca6b29 100644
 --- a/dlls/d2d1/d2d1_private.h
 +++ b/dlls/d2d1/d2d1_private.h
 @@ -140,7 +140,8 @@ struct d2d_vs_cb
@@ -13,7 +13,7 @@ index 8055b5f..b09bee1 100644
  };
  
 diff --git a/dlls/d2d1/device.c b/dlls/d2d1/device.c
-index bb97401..4ca7c04 100644
+index b604e1e..7b7ed96 100644
 --- a/dlls/d2d1/device.c
 +++ b/dlls/d2d1/device.c
 @@ -998,7 +998,9 @@ static void d2d_stroke_join_constants(const struct d2d_stroke_style *style, stru
@@ -147,10 +147,10 @@ index bb97401..4ca7c04 100644
      "    o.b = float4(0.0, 0.0, 0.0, 0.0);\n"
      "\n"
 diff --git a/dlls/d2d1/geometry.c b/dlls/d2d1/geometry.c
-index 11ee4e7..78da2d7 100644
+index f1eabc7..edb4f39 100644
 --- a/dlls/d2d1/geometry.c
 +++ b/dlls/d2d1/geometry.c
-@@ -3005,6 +3005,9 @@ static BOOL d2d_path_geometry_add_figure(struct d2d_geometry *geometry)
+@@ -3016,6 +3016,9 @@ static BOOL d2d_path_geometry_add_figure(struct d2d_geometry *geometry)
      return TRUE;
  }
  
@@ -160,7 +160,7 @@ index 11ee4e7..78da2d7 100644
  static BOOL d2d_geometry_outline_add_join(struct d2d_geometry *geometry,
          const D2D1_POINT_2F *prev, const D2D1_POINT_2F *p0, const D2D1_POINT_2F *next)
  {
-@@ -3082,9 +3085,75 @@ static BOOL d2d_geometry_outline_add_join(struct d2d_geometry *geometry,
+@@ -3093,9 +3096,75 @@ static BOOL d2d_geometry_outline_add_join(struct d2d_geometry *geometry,
      }
      geometry->outline.face_count += 2;
  
@@ -236,7 +236,7 @@ index 11ee4e7..78da2d7 100644
  static BOOL d2d_geometry_outline_add_line_segment(struct d2d_geometry *geometry,
          const D2D1_POINT_2F *p0, const D2D1_POINT_2F *next)
  {
-@@ -3320,6 +3389,19 @@ static BOOL d2d_geometry_add_figure_outline(struct d2d_geometry *geometry,
+@@ -3331,6 +3400,19 @@ static BOOL d2d_geometry_add_figure_outline(struct d2d_geometry *geometry,
              }
          }
  
@@ -256,7 +256,7 @@ index 11ee4e7..78da2d7 100644
          if (i || figure_end == D2D1_FIGURE_END_CLOSED)
          {
              D2D1_POINT_2F q_next, q_prev;
-@@ -3343,6 +3425,19 @@ static BOOL d2d_geometry_add_figure_outline(struct d2d_geometry *geometry,
+@@ -3354,6 +3436,19 @@ static BOOL d2d_geometry_add_figure_outline(struct d2d_geometry *geometry,
          prev = next_prev;
      }
  
@@ -277,7 +277,7 @@ index 11ee4e7..78da2d7 100644
  }
  
 diff --git a/dlls/d2d1/tests/d2d1.c b/dlls/d2d1/tests/d2d1.c
-index 75bc32e..e7540d6 100644
+index 2724ee6..a887a91 100644
 --- a/dlls/d2d1/tests/d2d1.c
 +++ b/dlls/d2d1/tests/d2d1.c
 @@ -7940,6 +7940,112 @@ static unsigned int count_lit_pixels(struct resource_readback *rb, const RECT *r
@@ -393,7 +393,7 @@ index 75bc32e..e7540d6 100644
  static void test_stroke_line_join(BOOL d3d11)
  {
      static const struct
-@@ -18925,6 +19031,7 @@ START_TEST(d2d1)
+@@ -18931,6 +19037,7 @@ START_TEST(d2d1)
      queue_test(test_gradient);
      queue_test(test_draw_geometry);
      queue_test(test_stroke_line_join);

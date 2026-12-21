@@ -1,8 +1,8 @@
 wined3d (GL): rebind only the renamed constant-buffer slot after a discard map.
-Applies to Wine 11.22. LGPL-2.1-or-later.
+Applies to Wine 11.23. LGPL-2.1-or-later.
 
 diff --git a/dlls/wined3d/context_gl.c b/dlls/wined3d/context_gl.c
-index 04c0e44..3ac1f03 100644
+index c420356..52357f3 100644
 --- a/dlls/wined3d/context_gl.c
 +++ b/dlls/wined3d/context_gl.c
 @@ -3847,17 +3847,43 @@ static bool is_resource_rtv_bound(const struct wined3d_state *state, const struc

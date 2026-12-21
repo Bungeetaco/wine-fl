@@ -1,8 +1,8 @@
 d2d1: keep its D3D state bound within one BeginDraw/EndDraw on internal devices (with a d2d1 test).
-Applies to Wine 11.22. LGPL-2.1-or-later.
+Applies to Wine 11.23. LGPL-2.1-or-later.
 
 diff --git a/dlls/d2d1/d2d1_private.h b/dlls/d2d1/d2d1_private.h
-index ba6cea7..6803df5 100644
+index 807fbb9..5e7c95f 100644
 --- a/dlls/d2d1/d2d1_private.h
 +++ b/dlls/d2d1/d2d1_private.h
 @@ -221,6 +221,12 @@ struct d2d_device_context
@@ -19,7 +19,7 @@ index ba6cea7..6803df5 100644
  
  HRESULT d2d_d3d_create_render_target(struct d2d_device *device, IDXGISurface *surface, IUnknown *outer_unknown,
 diff --git a/dlls/d2d1/device.c b/dlls/d2d1/device.c
-index 552d6d4..ab55625 100644
+index df7b880..6190cb5 100644
 --- a/dlls/d2d1/device.c
 +++ b/dlls/d2d1/device.c
 @@ -116,12 +116,48 @@ static void d2d_clip_stack_pop(struct d2d_clip_stack *stack)
@@ -193,7 +193,7 @@ index 552d6d4..ab55625 100644
      if (FAILED(hr = ID3D11Device1_CreateDeviceContextState(render_target->d3d_device,
              0, &feature_levels, 1, D3D11_SDK_VERSION, &IID_ID3D11Device1, NULL,
 diff --git a/dlls/d2d1/tests/d2d1.c b/dlls/d2d1/tests/d2d1.c
-index 8e3ba0e..d5cc54a 100644
+index 2dfbf3e..da22b38 100644
 --- a/dlls/d2d1/tests/d2d1.c
 +++ b/dlls/d2d1/tests/d2d1.c
 @@ -11673,6 +11673,177 @@ static void test_geometry_group(BOOL d3d11)
@@ -374,7 +374,7 @@ index 8e3ba0e..d5cc54a 100644
  static DWORD WINAPI mt_factory_test_thread_func(void *param)
  {
      ID2D1Multithread *multithread = param;
-@@ -18379,6 +18550,7 @@ START_TEST(d2d1)
+@@ -18385,6 +18556,7 @@ START_TEST(d2d1)
      queue_d3d10_test(test_colour_space);
      queue_d3d10_test(test_geometry_group);
      queue_test(test_mt_factory);

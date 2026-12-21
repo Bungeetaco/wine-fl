@@ -1,8 +1,8 @@
 diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
-index 98fd8f0..a074f71 100644
+index 41839a8..c230c56 100644
 --- a/dlls/win32u/window.c
 +++ b/dlls/win32u/window.c
-@@ -2429,10 +2429,17 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
+@@ -2442,10 +2442,17 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
  
      if (ret)
      {
@@ -25,10 +25,10 @@ index 98fd8f0..a074f71 100644
          if (win->dwStyle & WS_VISIBLE && !is_child && !win->has_icons)
          {
 diff --git a/server/window.c b/server/window.c
-index 3cd82b0..cc32f51 100644
+index 086a77b..7600b4f 100644
 --- a/server/window.c
 +++ b/server/window.c
-@@ -1337,12 +1337,20 @@ error:
+@@ -1392,25 +1392,44 @@ error:
  }
  
  
@@ -51,13 +51,12 @@ index 3cd82b0..cc32f51 100644
  
      if (!clip) return NULL;
  
-@@ -1350,14 +1358,24 @@ static struct region *clip_pixel_format_children( struct window *parent, struct
+     LIST_FOR_EACH_ENTRY_REV( ptr, &parent->children, struct window, entry )
      {
-         if (!(ptr->style & WS_VISIBLE)) continue;
-         if (ptr->ex_style & WS_EX_TRANSPARENT) continue;
-+        foreign = process && ptr->thread && ptr->thread->process != process;
- 
+         if (!is_visible( ptr ) || is_transparent( ptr )) continue;
 -        /* add the visible rect */
++        foreign = process && ptr->thread && ptr->thread->process != process;
++
 +        /* add the visible rect, or remove it for windows of another process */
          set_region_rect( clip, &ptr->visible_rect );
          if (ptr->win_region && !intersect_window_region( clip, ptr )) break;
@@ -79,7 +78,7 @@ index 3cd82b0..cc32f51 100644
  
          /* subtract the client rect if it uses a custom pixel format */
          set_region_rect( clip, &ptr->client_rect );
-@@ -1368,7 +1386,7 @@ static struct region *clip_pixel_format_children( struct window *parent, struct
+@@ -1421,7 +1440,7 @@ static struct region *clip_pixel_format_children( struct window *parent, struct
              break;
  
          if (!clip_pixel_format_children( ptr, clip, region, offset_x + ptr->client_rect.left,
@@ -88,7 +87,7 @@ index 3cd82b0..cc32f51 100644
              break;
      }
      free_region( clip );
-@@ -1379,6 +1397,7 @@ static struct region *clip_pixel_format_children( struct window *parent, struct
+@@ -1432,6 +1451,7 @@ static struct region *clip_pixel_format_children( struct window *parent, struct
  /* compute the visible surface region of a window, in parent coordinates */
  static struct region *get_surface_region( struct window *win )
  {
@@ -96,7 +95,7 @@ index 3cd82b0..cc32f51 100644
      struct region *region, *clip;
      int offset_x, offset_y;
  
-@@ -1400,10 +1419,11 @@ static struct region *get_surface_region( struct window *win )
+@@ -1453,10 +1473,11 @@ static struct region *get_surface_region( struct window *win )
      {
          offset_x = win->client_rect.left;
          offset_y = win->client_rect.top;

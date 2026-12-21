@@ -1,11 +1,11 @@
 wined3d: SwapDeviceContextState emits only the state that differs (with a d3d11 test).
-Applies to Wine 11.22. LGPL-2.1-or-later.
+Applies to Wine 11.23. LGPL-2.1-or-later.
 
 diff --git a/dlls/d3d11/tests/d3d11.c b/dlls/d3d11/tests/d3d11.c
-index 154e8aa..2369922 100644
+index 8434bac..db2da7f 100644
 --- a/dlls/d3d11/tests/d3d11.c
 +++ b/dlls/d3d11/tests/d3d11.c
-@@ -7189,6 +7189,218 @@ static void test_state_refcounting(const D3D_FEATURE_LEVEL feature_level)
+@@ -7191,6 +7191,218 @@ static void test_state_refcounting(const D3D_FEATURE_LEVEL feature_level)
      ok(!refcount, "Device has %lu references left.\n", refcount);
  }
  
@@ -224,7 +224,7 @@ index 154e8aa..2369922 100644
  static void test_device_context_state(void)
  {
      static const GUID test_guid =
-@@ -37880,6 +38092,7 @@ START_TEST(d3d11)
+@@ -38112,6 +38324,7 @@ START_TEST(d3d11)
      queue_test(test_private_data);
      queue_for_each_feature_level(test_state_refcounting);
      queue_test(test_device_context_state);
@@ -233,7 +233,7 @@ index 154e8aa..2369922 100644
      queue_test(test_texture1d);
      queue_test(test_texture);
 diff --git a/dlls/wined3d/device.c b/dlls/wined3d/device.c
-index dac0dfd..282e73d 100644
+index e3b5de7..0d8c8ef 100644
 --- a/dlls/wined3d/device.c
 +++ b/dlls/wined3d/device.c
 @@ -1932,14 +1932,104 @@ void CDECL wined3d_device_context_reset_state(struct wined3d_device_context *con

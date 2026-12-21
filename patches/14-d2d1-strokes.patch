@@ -1,5 +1,5 @@
 diff --git a/dlls/d2d1/d2d1_private.h b/dlls/d2d1/d2d1_private.h
-index bc4f825..8055b5f 100644
+index 54932ee..e947676 100644
 --- a/dlls/d2d1/d2d1_private.h
 +++ b/dlls/d2d1/d2d1_private.h
 @@ -139,6 +139,9 @@ struct d2d_vs_cb
@@ -13,7 +13,7 @@ index bc4f825..8055b5f 100644
  
  struct d2d_device_context_ops
 diff --git a/dlls/d2d1/device.c b/dlls/d2d1/device.c
-index e5741c6..bb97401 100644
+index 8cf7306b..b604e1e 100644
 --- a/dlls/d2d1/device.c
 +++ b/dlls/d2d1/device.c
 @@ -991,8 +991,39 @@ static HRESULT d2d_device_context_update_ps_cb(struct d2d_device_context *contex
@@ -146,7 +146,7 @@ index e5741c6..bb97401 100644
      "\n"
      "    o.p = mul(float3(position, 1.0f), transform_geometry) + stroke_width * 0.5f * q_i;\n"
 diff --git a/dlls/d2d1/geometry.c b/dlls/d2d1/geometry.c
-index 0126fab..11ee4e7 100644
+index d626abd..f1eabc7 100644
 --- a/dlls/d2d1/geometry.c
 +++ b/dlls/d2d1/geometry.c
 @@ -1057,11 +1057,26 @@ static BOOL d2d_figure_add_original_bezier_controls(struct d2d_figure *figure, s
@@ -247,7 +247,7 @@ index 0126fab..11ee4e7 100644
      }
  
      return true;
-@@ -2987,6 +3034,13 @@ static BOOL d2d_geometry_outline_add_join(struct d2d_geometry *geometry,
+@@ -2998,6 +3045,13 @@ static BOOL d2d_geometry_outline_add_join(struct d2d_geometry *geometry,
      ccw = d2d_point_ccw(&origin, prev, next);
      if (ccw == 0.0f)
      {
@@ -261,7 +261,7 @@ index 0126fab..11ee4e7 100644
          d2d_outline_vertex_set(&v[0], p0->x, p0->y, -prev->x, -prev->y, -prev->x, -prev->y);
          d2d_outline_vertex_set(&v[1], p0->x, p0->y,  prev->x,  prev->y,  prev->x,  prev->y);
          d2d_outline_vertex_set(&v[2], p0->x + 25.0f * -prev->x, p0->y + 25.0f * -prev->y,
-@@ -2994,24 +3048,38 @@ static BOOL d2d_geometry_outline_add_join(struct d2d_geometry *geometry,
+@@ -3005,24 +3059,38 @@ static BOOL d2d_geometry_outline_add_join(struct d2d_geometry *geometry,
          d2d_outline_vertex_set(&v[3], p0->x + 25.0f * -prev->x, p0->y + 25.0f * -prev->y,
                  -prev->x, -prev->y, -prev->x, -prev->y);
      }
@@ -304,7 +304,7 @@ index 0126fab..11ee4e7 100644
      geometry->outline.face_count += 2;
  
      return TRUE;
-@@ -3193,7 +3261,13 @@ static BOOL d2d_geometry_add_figure_outline(struct d2d_geometry *geometry,
+@@ -3204,7 +3272,13 @@ static BOOL d2d_geometry_add_figure_outline(struct d2d_geometry *geometry,
          /* In case of a CLOSED path, a join between first and last vertex is
           * required. */
          if (d2d_vertex_type_is_bezier(figure->vertex_types[vertex_count - 1]))
@@ -318,7 +318,7 @@ index 0126fab..11ee4e7 100644
          else
              prev = &figure->vertices[vertex_count - 1];
      }
-@@ -3216,11 +3290,16 @@ static BOOL d2d_geometry_add_figure_outline(struct d2d_geometry *geometry,
+@@ -3227,11 +3301,16 @@ static BOOL d2d_geometry_add_figure_outline(struct d2d_geometry *geometry,
           * p1: next vertex. */
          if (d2d_vertex_type_is_bezier(type))
          {
@@ -337,7 +337,7 @@ index 0126fab..11ee4e7 100644
              {
                  ERR("Failed to add bezier segment.\n");
                  return FALSE;
-@@ -3251,7 +3330,9 @@ static BOOL d2d_geometry_add_figure_outline(struct d2d_geometry *geometry,
+@@ -3262,7 +3341,9 @@ static BOOL d2d_geometry_add_figure_outline(struct d2d_geometry *geometry,
              d2d_point_normalise(&q_prev);
              d2d_point_normalise(&q_next);
  
@@ -348,7 +348,7 @@ index 0126fab..11ee4e7 100644
              {
                  ERR("Failed to add join.\n");
                  return FALSE;
-@@ -3427,6 +3508,11 @@ static void STDMETHODCALLTYPE d2d_geometry_sink_AddLines(ID2D1GeometrySink *ifac
+@@ -3438,6 +3519,11 @@ static void STDMETHODCALLTYPE d2d_geometry_sink_AddLines(ID2D1GeometrySink *ifac
      struct d2d_geometry *geometry = impl_from_ID2D1GeometrySink(iface);
  
      TRACE("iface %p, points %p, count %u.\n", iface, points, count);
@@ -360,7 +360,7 @@ index 0126fab..11ee4e7 100644
  
      if (geometry->u.path.state != D2D_GEOMETRY_STATE_FIGURE)
      {
-@@ -3449,6 +3535,12 @@ static void STDMETHODCALLTYPE d2d_geometry_sink_AddBeziers(ID2D1GeometrySink *if
+@@ -3460,6 +3546,12 @@ static void STDMETHODCALLTYPE d2d_geometry_sink_AddBeziers(ID2D1GeometrySink *if
      struct d2d_geometry *geometry = impl_from_ID2D1GeometrySink(iface);
  
      TRACE("iface %p, beziers %p, count %u.\n", iface, beziers, count);
@@ -373,7 +373,7 @@ index 0126fab..11ee4e7 100644
  
      if (geometry->u.path.state != D2D_GEOMETRY_STATE_FIGURE)
      {
-@@ -3820,6 +3912,12 @@ static void STDMETHODCALLTYPE d2d_geometry_sink_AddQuadraticBeziers(ID2D1Geometr
+@@ -3831,6 +3923,12 @@ static void STDMETHODCALLTYPE d2d_geometry_sink_AddQuadraticBeziers(ID2D1Geometr
      struct d2d_geometry *geometry = impl_from_ID2D1GeometrySink(iface);
  
      TRACE("iface %p, beziers %p, bezier_count %u.\n", iface, beziers, bezier_count);
@@ -387,7 +387,7 @@ index 0126fab..11ee4e7 100644
      if (geometry->u.path.state != D2D_GEOMETRY_STATE_FIGURE)
      {
 diff --git a/dlls/d2d1/tests/d2d1.c b/dlls/d2d1/tests/d2d1.c
-index d6a931a..75bc32e 100644
+index 8aa5305..2724ee6 100644
 --- a/dlls/d2d1/tests/d2d1.c
 +++ b/dlls/d2d1/tests/d2d1.c
 @@ -7831,6 +7831,294 @@ static void test_gradient(BOOL d3d11)
@@ -685,7 +685,7 @@ index d6a931a..75bc32e 100644
  static void test_draw_geometry(BOOL d3d11)
  {
      ID2D1TransformedGeometry *transformed_geometry[4];
-@@ -18636,6 +18924,8 @@ START_TEST(d2d1)
+@@ -18642,6 +18930,8 @@ START_TEST(d2d1)
      queue_d3d10_test(test_stroke_style);
      queue_test(test_gradient);
      queue_test(test_draw_geometry);

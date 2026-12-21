@@ -77,7 +77,7 @@ index 5dde172..bd836f8 100644
  }
  
 diff --git a/dlls/wbemprox/builtin.c b/dlls/wbemprox/builtin.c
-index f1c0b24..206d1fc 100644
+index 648a630..985502f 100644
 --- a/dlls/wbemprox/builtin.c
 +++ b/dlls/wbemprox/builtin.c
 @@ -221,6 +221,19 @@ static const struct column col_logicaldisktopartition[] =
@@ -100,7 +100,7 @@ index f1c0b24..206d1fc 100644
  static const struct column col_msft_phys_disk[] =
  {
      { L"AdapterSerialNumber",               CIM_STRING },
-@@ -812,6 +825,19 @@ struct record_logicaldisktopartition
+@@ -813,6 +826,19 @@ struct record_logicaldisktopartition
      const WCHAR *antecedent;
      const WCHAR *dependent;
  };
@@ -120,7 +120,7 @@ index f1c0b24..206d1fc 100644
  struct record_msft_phys_disk
  {
      const WCHAR  *adapter_serial_number;
-@@ -5116,6 +5142,81 @@ static enum fill_status fill_msft_phys_disk( struct table *table, const struct e
+@@ -5121,6 +5147,81 @@ static enum fill_status fill_msft_phys_disk( struct table *table, const struct e
      return status;
  }
  
@@ -202,7 +202,7 @@ index f1c0b24..206d1fc 100644
  static struct table win_storage_builtin_classes[] =
  {
      { L"MSFT_PhysicalDisk", C(col_msft_phys_disk), 0, 0, NULL, fill_msft_phys_disk },
-@@ -5135,7 +5236,7 @@ builtin_namespaces[WBEMPROX_NAMESPACE_LAST] =
+@@ -5140,7 +5241,7 @@ builtin_namespaces[WBEMPROX_NAMESPACE_LAST] =
      {L"cimv2", cimv2_builtin_classes, ARRAY_SIZE(cimv2_builtin_classes)},
      {L"Microsoft\\Windows\\Storage", win_storage_builtin_classes, ARRAY_SIZE(win_storage_builtin_classes)},
      {L"SecurityCenter2", NULL, 0},
@@ -212,10 +212,10 @@ index f1c0b24..206d1fc 100644
  };
  
 diff --git a/dlls/wbemprox/tests/query.c b/dlls/wbemprox/tests/query.c
-index 0573632..d682324 100644
+index a5c6d4b..2d43fba 100644
 --- a/dlls/wbemprox/tests/query.c
 +++ b/dlls/wbemprox/tests/query.c
-@@ -2656,6 +2656,76 @@ static void test_MSFT_PhysicalDisk( IWbemLocator *locator )
+@@ -2675,6 +2675,76 @@ static void test_MSFT_PhysicalDisk( IWbemLocator *locator )
      SysFreeString( query );
  }
  
@@ -292,7 +292,7 @@ index 0573632..d682324 100644
  static void test_SecurityCenter2( IWbemLocator *locator )
  {
      BSTR path = SysAllocString( L"ROOT\\SecurityCenter2" );
-@@ -2757,6 +2827,7 @@ START_TEST(query)
+@@ -2776,6 +2846,7 @@ START_TEST(query)
      test_empty_namespace( locator );
      test_MSSMBios_RawSMBiosTables( locator );
      test_MSFT_PhysicalDisk( locator );

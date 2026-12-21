@@ -1,17 +1,17 @@
 # wine-fl: Wine for FL Studio and Windows plugins
 
 wine-fl is a fork of [Wine](https://www.winehq.org) for making music on Linux. It is
-Wine 11.22 plus 18 fixes that FL Studio 2026 and common Windows plugins need: JUCE 7 and
+Wine 11.23 plus 18 fixes that FL Studio 2026 and common Windows plugins need: JUCE 7 and
 8 plugin editors, Serum, WebView2-based apps such as FL Cloud and Splice, and licence
 managers.
 
-FL Studio has no Linux version. Stock Wine 11.22 starts it, but plugin windows flicker,
+FL Studio has no Linux version. Stock Wine 11.23 starts it, but plugin windows flicker,
 freeze or stay black, some plugins crash or hang the host, and some licence checks fail.
 Each fix here removes one of those problems; [The fixes](#the-fixes) lists them.
 
 The repository holds three things:
 
-- the Wine source with one commit per fix, on the `fl-studio-11.22` branch;
+- the Wine source with one commit per fix, on the `fl-studio-11.23` branch;
 - a prebuilt build with PipeASIO v1.7.0 for low-latency audio, on the
   [releases page](https://git.bungee.systems/bungee/wine-fl/releases);
 - an installer that sets up that build, a Wine prefix and FL Studio under your home
@@ -35,7 +35,7 @@ Download `install-fl-studio.sh` from the
 then run it as your normal user:
 
 ```sh
-curl -fLO https://git.bungee.systems/bungee/wine-fl/releases/download/fl-studio-11.22-1/install-fl-studio.sh
+curl -fLO https://git.bungee.systems/bungee/wine-fl/releases/download/fl-studio-11.23-1/install-fl-studio.sh
 less install-fl-studio.sh
 bash install-fl-studio.sh
 ```
@@ -64,12 +64,12 @@ time; the installer skips it on older systems.
 
 ## The fixes
 
-Each fix is one commit on top of the `wine-11.22` tag, so a single fix can be read,
+Each fix is one commit on top of the `wine-11.23` tag, so a single fix can be read,
 reverted or cherry-picked on its own:
 
 ```sh
-git log --reverse wine-11.22..fl-studio-11.22
-git format-patch wine-11.22..fl-studio-11.22     # one .patch file per fix
+git log --reverse wine-11.23..fl-studio-11.23
+git format-patch wine-11.23..fl-studio-11.23     # one .patch file per fix
 ```
 
 | Commit subject                                                                               | What it fixes                                                                                                                                                         |
@@ -91,12 +91,13 @@ git format-patch wine-11.22..fl-studio-11.22     # one .patch file per fix
 | avrt: Raise the thread priority for multimedia tasks                                         | FL's "Pro Audio" mixing threads running at normal priority; they now get Wine's highest.                                                                            |
 | d2d1: Draw round joins and line caps                                                         | Round joins drawn as clamped miters and line caps ignored on Direct2D strokes.                                                                                      |
 
-Signed tags named `fl-studio-11.22-N` mark tested states of the branch. The previous
-base, Wine 11.19, stays on the `fl-studio` branch and its `fl-studio-11.19-N` tags.
+Signed tags named `fl-studio-11.23-N` mark tested states of the branch. Earlier bases
+stay available: Wine 11.22 on the `fl-studio-11.22` branch and its `fl-studio-11.22-N`
+tags, Wine 11.19 on the `fl-studio` branch and its `fl-studio-11.19-N` tags.
 
 ## Patch files
 
-`patches/` holds the same fixes as plain diffs for applying to a stock Wine 11.22
+`patches/` holds the same fixes as plain diffs for applying to a stock Wine 11.23
 source tree without git. Apply them in number order from the top of the tree:
 
 ```sh

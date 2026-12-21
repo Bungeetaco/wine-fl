@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# install-fl-studio.sh: sets up FL Studio 2026 on Linux under wine-fl, a Wine 11.22 build
-# with the fixes from the fl-studio-11.22 branch, all under your home directory.
+# install-fl-studio.sh: sets up FL Studio 2026 on Linux under wine-fl, a Wine 11.23 build
+# with the fixes from the fl-studio-11.23 branch, all under your home directory.
 # It automates sections 1 to 7 of the guide "FL Studio 2026 on Linux with Windows plugins
 # and iLok Cloud". Run it as your normal user; it asks before every command that needs sudo.
 #
@@ -8,12 +8,12 @@
 #   ./install-fl-studio.sh --help          all options
 set -euo pipefail
 
-REL=11.22-1
+REL=11.23-1
 NAME="wine-fl-$REL"
 TARNAME="$NAME-x86_64.tar.xz"
 URL_BASE="https://git.bungee.systems/bungee/wine-fl/releases/download/fl-studio-$REL"
 VC_URL=https://aka.ms/vs/17/release   # Microsoft's permanent links to the latest VC++ 2015-2022 redist
-# The Wine Mono that Wine 11.22 asks for (WINE_MONO_VERSION in dlls/mscoree/mscoree_private.h).
+# The Wine Mono that Wine 11.23 asks for (WINE_MONO_VERSION in dlls/mscoree/mscoree_private.h).
 MONO_VER=11.3.0
 MONO_URL="https://dl.winehq.org/wine/wine-mono/$MONO_VER/wine-mono-$MONO_VER-x86.msi"
 MONO_SHA=df2dfc1665c2511882e7cabd56eafd0c0a3d94e5a7e86f969277f6c189d418d3  # MONO_SHA in dlls/appwiz.cpl/addons.c
@@ -32,7 +32,7 @@ ALL_COMPONENTS="deps jack wine prefix mono fl vcrun webview asio launcher bottle
 VC_DLLS="concrt140 msvcp140 msvcp140_1 msvcp140_2 msvcp140_atomic_wait msvcp140_codecvt_ids
 vcamp140 vccorlib140 vcomp140 vcruntime140 vcruntime140_1"
 # Libraries Wine loads with dlopen, so ldd cannot see them: the SONAME_* values in the
-# config.h of the 11.22-1 build (Ubuntu 22.04). Missing ones disable a feature, not Wine.
+# config.h of the 11.23-1 build (Ubuntu 22.04). Missing ones disable a feature, not Wine.
 # libodbc.so is left out: it is the unversioned development name, absent on most desktops.
 DLOPEN_LIBS="libcups.so.2 libdbus-1.so.3 libEGL.so.1 libfontconfig.so.1 libfreetype.so.6
 libGL.so.1 libgnutls.so.30 libSDL2-2.0.so.0 libv4l2.so.0 libvulkan.so.1 libX11.so.6

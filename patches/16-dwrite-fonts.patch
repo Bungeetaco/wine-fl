@@ -1,8 +1,8 @@
 diff --git a/dlls/dwrite/font.c b/dlls/dwrite/font.c
-index 4964150..fc9c408 100644
+index bf80f89..9ed6e9b 100644
 --- a/dlls/dwrite/font.c
 +++ b/dlls/dwrite/font.c
-@@ -7627,12 +7627,104 @@ static BOOL fontset_entry_is_matching(struct dwrite_fontset_entry *entry, DWRITE
+@@ -7659,12 +7659,104 @@ static BOOL fontset_entry_is_matching(struct dwrite_fontset_entry *entry, DWRITE
      return TRUE;
  }
  
@@ -43,7 +43,7 @@ index 4964150..fc9c408 100644
 +    return ret;
 +}
 +
- static HRESULT WINAPI dwritefontset_GetMatchingFonts_(IDWriteFontSet3 *iface, WCHAR const *family, DWRITE_FONT_WEIGHT weight,
+ static HRESULT WINAPI dwritefontset_GetMatchingFonts_1(IDWriteFontSet3 *iface, WCHAR const *family, DWRITE_FONT_WEIGHT weight,
          DWRITE_FONT_STRETCH stretch,  DWRITE_FONT_STYLE style, IDWriteFontSet **fontset)
  {
 -    FIXME("%p, %s, %d, %d, %d, %p.\n", iface, debugstr_w(family), weight, stretch, style, fontset);
@@ -110,10 +110,10 @@ index 4964150..fc9c408 100644
  
  static HRESULT WINAPI dwritefontset_GetMatchingFonts(IDWriteFontSet3 *iface, DWRITE_FONT_PROPERTY const *props, UINT32 count,
 diff --git a/dlls/dwrite/tests/font.c b/dlls/dwrite/tests/font.c
-index d986dd3..8f9e5c0 100644
+index 7ddcd4e..fe07dcd 100644
 --- a/dlls/dwrite/tests/font.c
 +++ b/dlls/dwrite/tests/font.c
-@@ -10736,6 +10736,70 @@ static void test_font_download_queue(void)
+@@ -10809,6 +10809,70 @@ static void test_font_download_queue(void)
      ok(ref == 0, "factory not released, %lu\n", ref);
  }
  
@@ -136,7 +136,7 @@ index d986dd3..8f9e5c0 100644
 +    hr = IDWriteFactory3_GetSystemFontSet(factory, &fontset);
 +    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
 +
-+    hr = IDWriteFontSet_GetMatchingFonts_(fontset, L"No such font family", DWRITE_FONT_WEIGHT_NORMAL,
++    hr = IDWriteFontSet_GetMatchingFonts_1(fontset, L"No such font family", DWRITE_FONT_WEIGHT_NORMAL,
 +            DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, &matched);
 +    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
 +    if (FAILED(hr))
@@ -152,7 +152,7 @@ index d986dd3..8f9e5c0 100644
 +    {
 +        winetest_push_context("weight %d", weights[i]);
 +
-+        hr = IDWriteFontSet_GetMatchingFonts_(fontset, L"tahoma", weights[i], DWRITE_FONT_STRETCH_NORMAL,
++        hr = IDWriteFontSet_GetMatchingFonts_1(fontset, L"tahoma", weights[i], DWRITE_FONT_STRETCH_NORMAL,
 +                DWRITE_FONT_STYLE_NORMAL, &matched);
 +        ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
 +        if (!IDWriteFontSet_GetFontCount(matched))
@@ -184,7 +184,7 @@ index d986dd3..8f9e5c0 100644
  START_TEST(font)
  {
      IDWriteFactory *factory;
-@@ -10762,6 +10826,7 @@ START_TEST(font)
+@@ -10835,6 +10899,7 @@ START_TEST(font)
      test_GetFontFromFontFace();
      test_GetFirstMatchingFont();
      test_GetMatchingFonts();

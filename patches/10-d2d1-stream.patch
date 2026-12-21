@@ -1,8 +1,8 @@
 d2d1: stream shape vertices and indices through per-context dynamic buffers instead of creating two buffers per draw (64-bit; with a d2d1 test).
-Applies to Wine 11.22 after 01-09. LGPL-2.1-or-later.
+Applies to Wine 11.23 after 01-09. LGPL-2.1-or-later.
 
 diff --git a/dlls/d2d1/d2d1_private.h b/dlls/d2d1/d2d1_private.h
-index 6803df5..bc4f825 100644
+index 5e7c95f..54932ee 100644
 --- a/dlls/d2d1/d2d1_private.h
 +++ b/dlls/d2d1/d2d1_private.h
 @@ -170,6 +170,12 @@ struct d2d_indexed_objects
@@ -29,7 +29,7 @@ index 6803df5..bc4f825 100644
  
  HRESULT d2d_d3d_create_render_target(struct d2d_device *device, IDXGISurface *surface, IUnknown *outer_unknown,
 diff --git a/dlls/d2d1/device.c b/dlls/d2d1/device.c
-index ab55625..e5741c6 100644
+index 6190cb5..8cf7306b 100644
 --- a/dlls/d2d1/device.c
 +++ b/dlls/d2d1/device.c
 @@ -152,17 +152,112 @@ static void d2d_device_context_restore_d3d_state(struct d2d_device_context *cont
@@ -470,7 +470,7 @@ index ab55625..e5741c6 100644
  
  static void STDMETHODCALLTYPE d2d_device_context_FillGeometry(ID2D1DeviceContext6 *iface,
 diff --git a/dlls/d2d1/tests/d2d1.c b/dlls/d2d1/tests/d2d1.c
-index d5cc54a..d6a931a 100644
+index da22b38..8aa5305 100644
 --- a/dlls/d2d1/tests/d2d1.c
 +++ b/dlls/d2d1/tests/d2d1.c
 @@ -11844,6 +11844,111 @@ static void test_d3d_state(BOOL d3d11)
@@ -585,7 +585,7 @@ index d5cc54a..d6a931a 100644
  static DWORD WINAPI mt_factory_test_thread_func(void *param)
  {
      ID2D1Multithread *multithread = param;
-@@ -18551,6 +18656,7 @@ START_TEST(d2d1)
+@@ -18557,6 +18662,7 @@ START_TEST(d2d1)
      queue_d3d10_test(test_geometry_group);
      queue_test(test_mt_factory);
      queue_d3d1x_test(test_d3d_state, TRUE);

@@ -1,8 +1,8 @@
 diff --git a/configure b/configure
-index f6e2dd6..7a8bea5 100755
+index 9ac7e6a..3fc84b6 100755
 --- a/configure
 +++ b/configure
-@@ -21997,6 +21997,7 @@ wine_fn_config_makefile dlls/avifil32 enable_avifil32
+@@ -22098,6 +22098,7 @@ wine_fn_config_makefile dlls/avifil32 enable_avifil32
  wine_fn_config_makefile dlls/avifil32/tests enable_tests
  wine_fn_config_makefile dlls/avifile.dll16 enable_avifile
  wine_fn_config_makefile dlls/avrt enable_avrt
@@ -11,10 +11,10 @@ index f6e2dd6..7a8bea5 100755
  wine_fn_config_makefile dlls/bcp47langs/tests enable_tests
  wine_fn_config_makefile dlls/bcrypt enable_bcrypt
 diff --git a/configure.ac b/configure.ac
-index 96050ec..800915d 100644
+index 52cf584..b3b987f 100644
 --- a/configure.ac
 +++ b/configure.ac
-@@ -2436,6 +2436,7 @@ WINE_CONFIG_MAKEFILE(dlls/avifil32)
+@@ -2448,6 +2448,7 @@ WINE_CONFIG_MAKEFILE(dlls/avifil32)
  WINE_CONFIG_MAKEFILE(dlls/avifil32/tests)
  WINE_CONFIG_MAKEFILE(dlls/avifile.dll16)
  WINE_CONFIG_MAKEFILE(dlls/avrt)

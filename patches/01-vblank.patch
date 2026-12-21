@@ -1,5 +1,5 @@
 dxgi: emulate IDXGIOutput::WaitForVBlank() (Wine bug 56799). Unblocks JUCE 7 plugin GUIs.
-Applies to Wine 11.22. From https://pr1v8.ca, LGPL-2.1-or-later like Wine.
+Applies to Wine 11.23. From https://pr1v8.ca, LGPL-2.1-or-later like Wine.
 
 Subject: [PATCH] dxgi: Emulate IDXGIOutput::WaitForVBlank() from the output
  refresh rate.

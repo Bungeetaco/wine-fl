@@ -1,11 +1,11 @@
 d2d1: deduplicate triangulation vertices by value (0.0f vs -0.0f), insert segments iteratively,
-and bound the walk instead of hanging. Fixes Xfer Serum freezing FL Studio. Applies to Wine 11.22. LGPL-2.1-or-later.
+and bound the walk instead of hanging. Fixes Xfer Serum freezing FL Studio. Applies to Wine 11.23. LGPL-2.1-or-later.
 
 diff --git a/dlls/d2d1/geometry.c b/dlls/d2d1/geometry.c
-index 9c9d641..0126fab 100644
+index 784343e..d626abd 100644
 --- a/dlls/d2d1/geometry.c
 +++ b/dlls/d2d1/geometry.c
-@@ -2284,14 +2284,48 @@ static void d2d_cdt_cut_edges(struct d2d_cdt *cdt, struct d2d_cdt_edge_ref *end_
+@@ -2295,14 +2295,48 @@ static void d2d_cdt_cut_edges(struct d2d_cdt *cdt, struct d2d_cdt_edge_ref *end_
      d2d_cdt_destroy_edge(cdt, &next);
  }
  
@@ -57,7 +57,7 @@ index 9c9d641..0126fab 100644
          d2d_cdt_edge_next_origin(cdt, &next, &current);
  
          current_destination = d2d_cdt_edge_destination(cdt, &current);
-@@ -2308,8 +2342,9 @@ static BOOL d2d_cdt_insert_segment(struct d2d_cdt *cdt, struct d2d_geometry *geo
+@@ -2319,8 +2353,9 @@ static BOOL d2d_cdt_insert_segment(struct d2d_cdt *cdt, struct d2d_geometry *geo
                  && (cdt->vertices[current_destination].y > cdt->vertices[current_origin].y)
                  == (cdt->vertices[end_vertex].y > cdt->vertices[current_origin].y))
          {
@@ -69,7 +69,7 @@ index 9c9d641..0126fab 100644
          }
  
          if (d2d_cdt_rightof(cdt, end_vertex, &next) && d2d_cdt_leftof(cdt, end_vertex, &current))
-@@ -2317,7 +2352,7 @@ static BOOL d2d_cdt_insert_segment(struct d2d_cdt *cdt, struct d2d_geometry *geo
+@@ -2328,7 +2363,7 @@ static BOOL d2d_cdt_insert_segment(struct d2d_cdt *cdt, struct d2d_geometry *geo
              d2d_cdt_edge_next_left(cdt, &base_edge, &current);
  
              d2d_cdt_edge_sym(&base_edge, &base_edge);
@@ -78,7 +78,7 @@ index 9c9d641..0126fab 100644
              d2d_cdt_destroy_edge(cdt, &base_edge);
  
              if (!d2d_cdt_connect(cdt, &base_edge, &target, &current))
-@@ -2331,11 +2366,12 @@ static BOOL d2d_cdt_insert_segment(struct d2d_cdt *cdt, struct d2d_geometry *geo
+@@ -2342,11 +2377,12 @@ static BOOL d2d_cdt_insert_segment(struct d2d_cdt *cdt, struct d2d_geometry *geo
  
              if (d2d_cdt_edge_origin(cdt, edge) == end_vertex)
                  return TRUE;
@@ -94,7 +94,7 @@ index 9c9d641..0126fab 100644
          {
              ERR("Triangle not found.\n");
              return FALSE;
-@@ -2847,7 +2883,9 @@ static HRESULT d2d_path_geometry_triangulate(struct d2d_geometry *geometry)
+@@ -2858,7 +2894,9 @@ static HRESULT d2d_path_geometry_triangulate(struct d2d_geometry *geometry)
      qsort(vertices, vertex_count, sizeof(*vertices), d2d_cdt_compare_vertices);
      for (i = 1; i < vertex_count; ++i)
      {

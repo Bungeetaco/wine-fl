@@ -1,11 +1,11 @@
 dcomp: Wine Staging's DirectComposition series (dcomp-DCompositionCreateDevice2, by Zhiyi Zhang / CodeWeavers),
-squashed for Wine 11.22, with the wineserver-backed shared-visual part removed. LGPL-2.1-or-later.
+squashed for Wine 11.23, with the wineserver-backed shared-visual part removed. LGPL-2.1-or-later.
 
 diff --git a/configure b/configure
-index e5f72d7..f6e2dd6 100755
+index 2e2be05..9ac7e6a 100755
 --- a/configure
 +++ b/configure
-@@ -22166,6 +22166,7 @@ wine_fn_config_makefile dlls/dbghelp enable_dbghelp
+@@ -22267,6 +22267,7 @@ wine_fn_config_makefile dlls/dbghelp enable_dbghelp
  wine_fn_config_makefile dlls/dbghelp/tests enable_tests
  wine_fn_config_makefile dlls/dciman32 enable_dciman32
  wine_fn_config_makefile dlls/dcomp enable_dcomp
@@ -14,10 +14,10 @@ index e5f72d7..f6e2dd6 100755
  wine_fn_config_makefile dlls/ddraw enable_ddraw
  wine_fn_config_makefile dlls/ddraw/tests enable_tests
 diff --git a/configure.ac b/configure.ac
-index afcdd85..96050ec 100644
+index 6f05453..52cf584 100644
 --- a/configure.ac
 +++ b/configure.ac
-@@ -2605,6 +2605,7 @@ WINE_CONFIG_MAKEFILE(dlls/dbghelp)
+@@ -2617,6 +2617,7 @@ WINE_CONFIG_MAKEFILE(dlls/dbghelp)
  WINE_CONFIG_MAKEFILE(dlls/dbghelp/tests)
  WINE_CONFIG_MAKEFILE(dlls/dciman32)
  WINE_CONFIG_MAKEFILE(dlls/dcomp)
@@ -4084,7 +4084,7 @@ index 0000000..76aa423
 +	dcomp_private_iface.idl
 diff --git a/dlls/dcomp/tests/dcomp.c b/dlls/dcomp/tests/dcomp.c
 new file mode 100644
-index 0000000..adcc153
+index 0000000..bf85da8
 --- /dev/null
 +++ b/dlls/dcomp/tests/dcomp.c
 @@ -0,0 +1,1870 @@
@@ -5300,12 +5300,12 @@ index 0000000..adcc153
 +        goto done;
 +
 +    /* NULL animation pointer */
-+    hr = IDCompositionVisual_SetOffsetXAnimation(visual, NULL);
++    hr = IDCompositionVisual_SetOffsetX_1(visual, NULL);
 +    todo_wine
 +    ok(hr == E_INVALIDARG, "Got unexpected hr %#lx.\n", hr);
 +
 +    /* An animation which didn't end */
-+    hr = IDCompositionVisual_SetOffsetXAnimation(visual, animation);
++    hr = IDCompositionVisual_SetOffsetX_1(visual, animation);
 +    todo_wine
 +    ok(hr == E_INVALIDARG, "Got unexpected hr %#lx.\n", hr);
 +
@@ -5314,7 +5314,7 @@ index 0000000..adcc153
 +    todo_wine
 +    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
 +
-+    hr = IDCompositionVisual_SetOffsetXAnimation(visual, animation);
++    hr = IDCompositionVisual_SetOffsetX_1(visual, animation);
 +    todo_wine
 +    ok(hr == S_OK, "Got unexpected hr %#lx.\n", hr);
 +

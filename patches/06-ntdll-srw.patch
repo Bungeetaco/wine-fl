@@ -1,5 +1,5 @@
 ntdll: skip the wake-up when releasing an uncontended shared SRW lock.
-Applies to Wine 11.22. LGPL-2.1-or-later.
+Applies to Wine 11.23. LGPL-2.1-or-later.
 
 diff --git a/dlls/ntdll/sync.c b/dlls/ntdll/sync.c
 index f4090d5..c64cab5 100644

@@ -6,7 +6,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 src=$(cd "$here/../.." && pwd)
-release=${1:-11.22-1}
+release=${1:-11.23-1}
 mkdir -p "$here/out" "$here/work"
 
 run() {
