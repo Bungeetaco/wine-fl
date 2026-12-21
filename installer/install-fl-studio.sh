@@ -13,6 +13,7 @@ NAME="wine-fl-$REL"
 TARNAME="$NAME-x86_64.tar.xz"
 URL_BASE="https://git.bungee.systems/bungee/wine-fl/releases/download/fl-studio-$REL"
 VC_URL=https://aka.ms/vs/17/release   # Microsoft's permanent links to the latest VC++ 2015-2022 redist
+FL_URL=https://support.image-line.com/redirect/flstudio_win_installer  # Image-Line's link to its newest Windows installer
 # The Wine Mono that Wine 11.23 asks for (WINE_MONO_VERSION in dlls/mscoree/mscoree_private.h).
 MONO_VER=11.3.0
 MONO_URL="https://dl.winehq.org/wine/wine-mono/$MONO_VER/wine-mono-$MONO_VER-x86.msi"
@@ -55,7 +56,7 @@ Components (all on by default where they apply):
   wine      install the Wine build to ~/.local/opt/$NAME
   prefix    create or update the Wine prefix (default ~/.local/share/wineprefixes/flstudio)
   mono      install Wine Mono $MONO_VER (.NET for plugin installers that need it)
-  fl        run the FL Studio installer you downloaded from Image-Line
+  fl        download the newest FL Studio installer from Image-Line and run it (or run yours)
   vcrun     put Microsoft's Visual C++ runtime into the prefix (needed by PACE/iLok plugins)
   webview   settings for FL's browser and FL Cloud panes (WebView2)
   asio      register the PipeASIO driver in the prefix
@@ -67,7 +68,7 @@ Options:
   --components a,b,c  run only these components
   --prefix PATH       Wine prefix to use
   --tarball FILE      use a local $TARNAME (FILE.sha256 must sit next to it)
-  --fl-installer FILE the FL Studio installer .exe to run
+  --fl-installer FILE run this FL Studio installer .exe instead of downloading the newest
   --dry-run           print every action and command, change nothing
   --uninstall         remove what this script installed under your home; keeps the prefix
   --purge             with --uninstall, also delete the prefix (asks first unless --yes)
@@ -442,6 +443,38 @@ fetch_tarball() {  # sets TARBALL, TAR_SHA, TAR_KB; returns 1 with a message on 
     TAR_KB=$(xz --robot --list "$TARBALL" | awk '$1=="totals" {print int($5/1024)}')
 }
 
+fetch_fl_installer() {  # sets FL_INSTALLER to the newest installer from Image-Line, downloading it if needed
+    local name=flstudio_win64.exe final out
+    need_space "$CACHE" 1572864 "the FL Studio installer" || return 1
+    run mkdir -p "$CACHE/downloads" || return 1
+    # The link redirects to a file named after the version, so a copy fetched earlier is found by
+    # name. Without curl the name is unknown and the file is fetched again.
+    if command -v curl >/dev/null; then
+        final=$(curl -fsSIL --proto '=https' -o /dev/null -w '%{url_effective}' "$FL_URL" 2>/dev/null) || final=
+        case "${final##*/}" in
+            flstudio_win64_*[!0-9.]*.exe) ;;
+            flstudio_win64_[0-9]*.exe) name=${final##*/} ;;
+        esac
+    fi
+    out="$CACHE/downloads/$name"
+    if [ "$name" != flstudio_win64.exe ] && [ -f "$out" ]; then
+        ok "using the copy of $name downloaded earlier"
+    else
+        say "downloading the newest FL Studio installer from Image-Line (about 1.1 GB)"
+        download "$FL_URL" "$out" || return 1
+    fi
+    FL_INSTALLER=$out
+    $DRY && return 0
+    # shortcut: only HTTPS to image-line.com vouches for this file, there is no Authenticode check;
+    # verify the signature with osslsigncode if that ever becomes a dependency.
+    # This check only tells an installer from an error page.
+    if [ "$(head -c 2 "$out")" != MZ ] || [ "$(wc -c <"$out")" -lt 104857600 ]; then
+        err "$out is not an FL Studio installer (too small, or not a Windows program); delete it and rerun"
+        return 1
+    fi
+    ok "$name downloaded"
+}
+
 download() {  # download URL OUT [quiet]
     local rc=0
     if command -v curl >/dev/null; then
@@ -619,15 +652,20 @@ comp_mono() {
 comp_fl() {
     say "FL Studio installer"
     have_wine fl && have_prefix fl || return 0
-    if [ -z "$FL_INSTALLER" ]; then
-        note skip "fl: no installer given (download it from image-line.com, then --components fl --fl-installer FILE)"
-        return 0
-    fi
     if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
         note skip "fl: no graphical session to show the installer in"
         return 0
     fi
-    (cd "$(dirname "$FL_INSTALLER")" && wine_ "$FL_INSTALLER")
+    if [ -z "$FL_INSTALLER" ]; then
+        # A rerun, say for a newer Wine build, must not fetch 1.1 GB and reinstall what is there.
+        if ls "$PREFIX/drive_c/Program Files/Image-Line/"FL\ Studio*/FL64.exe >/dev/null 2>&1; then
+            note skip "fl: FL Studio is already in the prefix (to update it: --components fl --fl-installer FILE)"
+            return 0
+        fi
+        fetch_fl_installer || { note fail "fl: could not download the FL Studio installer (get it from image-line.com, then --components fl --fl-installer FILE)"; return 1; }
+    fi
+    # In a dry run the download folder may not exist yet.
+    ( { $DRY || cd "$(dirname "$FL_INSTALLER")"; } && wine_ "$FL_INSTALLER")
     # The installer may start FL at the end; the prefix stays up until FL closes.
     if ! $DRY && fl_running; then
         say "FL Studio is running; close it to continue"
@@ -950,7 +988,7 @@ desc() {
         wine) echo "Install $NAME to ~/.local/opt" ;;
         prefix) echo "Create or update the Wine prefix" ;;
         mono) echo "Wine Mono $MONO_VER (.NET for plugin installers)" ;;
-        fl) echo "Run the FL Studio installer you downloaded" ;;
+        fl) echo "Download the newest FL Studio installer and run it" ;;
         vcrun) echo "Microsoft Visual C++ runtime (PACE/iLok plugins)" ;;
         webview) echo "Browser and FL Cloud pane settings (WebView2)" ;;
         asio) echo "Register the PipeASIO driver" ;;
@@ -1058,7 +1096,7 @@ while planned prefix; do
     esac
 done
 if planned fl; then
-    [ -n "$FL_INSTALLER" ] || FL_INSTALLER=$(ask_text "Path to the FL Studio installer .exe (empty to skip)" "")
+    [ -n "$FL_INSTALLER" ] || FL_INSTALLER=$(ask_text "Path to an FL Studio installer .exe (empty to download the newest from Image-Line)" "")
     if [ -n "$FL_INSTALLER" ]; then
         [ -f "$FL_INSTALLER" ] || die "no such file: $FL_INSTALLER"
         case "$FL_INSTALLER" in *.exe|*.EXE) ;; *) die "$FL_INSTALLER is not an .exe" ;; esac

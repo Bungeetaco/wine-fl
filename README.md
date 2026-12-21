@@ -21,14 +21,13 @@ The guide
 [FL Studio 2026 on Linux with Windows plugins and iLok Cloud](https://pr1v8.ca/posts/fl-studio-wine-plugins-ilok/)
 explains every step the installer automates, and the reason for each fix.
 
-This project is not affiliated with WineHQ or Image-Line. You need your own FL Studio
-installer and licence from Image-Line.
+This project is not affiliated with WineHQ or Image-Line. FL Studio itself comes from
+Image-Line, and you need your own licence for it.
 
 ## Install
 
-You need an x86_64 Linux system and the FL Studio installer for Windows. The installer
-knows the package names for Arch, Debian, Ubuntu, Linux Mint, Pop!_OS, Fedora, Nobara
-and openSUSE.
+You need an x86_64 Linux system. The installer knows the package names for Arch, Debian,
+Ubuntu, Linux Mint, Pop!_OS, Fedora, Nobara and openSUSE.
 
 Download `install-fl-studio.sh` from the
 [latest release](https://git.bungee.systems/bungee/wine-fl/releases/latest), read it,
@@ -40,13 +39,18 @@ less install-fl-studio.sh
 bash install-fl-studio.sh
 ```
 
-The script sets up FL Studio on this Wine without building it: it
-installs your distribution's runtime libraries (asking before it uses `sudo`), downloads
-the prebuilt tarball from the same release and checks its SHA-256, creates the
-prefix with Wine Mono and the Microsoft C++ runtime fix, applies the WebView2 settings,
-runs the FL Studio installer you downloaded, registers PipeASIO, and adds a launcher and
-menu entries. Everything except the libraries goes under your home folder. Run it with
-`--help` for the options, `--dry-run` to see each step first, or `--uninstall`.
+The script sets up FL Studio on this Wine without building it: it installs your
+distribution's runtime libraries (asking before it uses `sudo`), downloads the prebuilt
+tarball from the same release and checks its SHA-256, creates the prefix with Wine Mono
+and the Microsoft C++ runtime fix, applies the WebView2 settings, downloads the newest
+FL Studio installer from Image-Line (about 1.1 GB) and runs it, registers PipeASIO, and
+adds a launcher and menu entries. Everything except the libraries goes under your home
+folder. Run it with `--help` for the options, `--dry-run` to see each step first, or
+`--uninstall`.
+
+To install a version of FL Studio you downloaded yourself, pass it with
+`--fl-installer FILE`. The script does not download FL Studio again when the prefix
+already has it.
 
 The tarball is also signed. To have the installer check the signature as well, import
 the signing key first:
